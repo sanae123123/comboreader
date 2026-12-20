@@ -1,0 +1,381 @@
+package com.yg.comboreader.plugin.mainui
+
+import androidx.activity.compose.PredictiveBackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.ExperimentalSharedTransitionApi
+import androidx.compose.animation.SharedTransitionLayout
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.PagerState
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.material.icons.filled.List
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.List
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.foundation.layout.Column
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import com.yg.comboreader.ui.api.PageTopBar
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.yg.comboreader.book.api.Book
+import com.yg.comboreader.book.api.BookLibrary
+import com.yg.comboreader.ui.api.ReaderRegistry
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
+import kotlin.math.abs
+
+private enum class PagerTab(
+    val label: String,
+    /** 选中：实心。 */
+    val onIcon: ImageVector,
+    /** 未选中：描边。 */
+    val offIcon: ImageVector,
+) {
+    Home("主页", Icons.Filled.Home, Icons.Outlined.Home),
+    Shelf("书架", Icons.Filled.List, Icons.Outlined.List),
+    Favorites("收藏", Icons.Filled.Favorite, Icons.Filled.FavoriteBorder),
+    Settings("设置", Icons.Filled.Settings, Icons.Outlined.Settings),
+}
+
+/** 叠在四栏之上的整页。 */
+private sealed interface Overlay {
+    data object None : Overlay
+    data class Detail(val bookId: String, val key: String) : Overlay
+
+    /** 正文交给阅读器插件画，主界面只管把叠层让出来 */
+    data class Reader(val bookId: String) : Overlay
+}
+
+/**
+ * 主界面插件：底部四栏 + 二级页容器变形。
+ *
+ * 结构照 PicaCompose 那套来：HorizontalPager 承载四栏（每栏各自保存滚动状态），
+ * 详情页走 SharedTransitionLayout 的 sharedBounds，返回手势跟进度缩小整页。
+ */
+@OptIn(ExperimentalSharedTransitionApi::class)
+@Composable
+fun MainScreen() {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    val books by BookLibrary.books.collectAsState()
+    val tabs = PagerTab.entries
+
+    var busy by remember { mutableStateOf(false) }
+    var message by remember { mutableStateOf<String?>(null) }
+    var overlay by remember { mutableStateOf<Overlay>(Overlay.None) }
+
+    var savedIndex by rememberSaveable { mutableStateOf(0) }
+    val pagerState = rememberPagerState(initialPage = savedIndex, pageCount = { tabs.size })
+    // 选中哪一栏只在底栏里读；这里写回 savedIndex 只是为了进程被杀后能回到原来那栏。
+    LaunchedEffect(pagerState) {
+        snapshotFlow { pagerState.currentPage }.collect { savedIndex = it }
+    }
+    val stateHolder = rememberSaveableStateHolder()
+
+    LaunchedEffect(Unit) { BookLibrary.ensureLoaded(context) }
+
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            scope.launch {
+                busy = true
+                message = BookLibrary.import(context, uri).fold(
+                    onSuccess = { "已导入《${it.title}》" },
+                    onFailure = { "导入失败：${it.message ?: "未知错误"}" },
+                )
+                busy = false
+            }
+        }
+    }
+    val openPicker: () -> Unit = {
+        picker.launch(arrayOf("application/epub+zip", "text/plain", "application/pdf", "*/*"))
+    }
+
+    // 预测性返回：手势进度推过来时整页跟着缩，松手才真的退，半途撒手弹回去。
+    val backShrink = remember { Animatable(0f) }
+    PredictiveBackHandler(enabled = overlay !is Overlay.None) { progress ->
+        try {
+            progress.collect { backShrink.snapTo(it.progress.coerceIn(0f, 1f)) }
+            overlay = Overlay.None
+            backShrink.animateTo(0f, tween(durationMillis = 320, easing = FastOutSlowInEasing))
+        } catch (cancelled: CancellationException) {
+            backShrink.animateTo(0f, tween(durationMillis = 180, easing = FastOutSlowInEasing))
+            throw cancelled
+        }
+    }
+    LaunchedEffect(overlay) {
+        if (overlay is Overlay.None && backShrink.value > 0f) {
+            backShrink.animateTo(0f, tween(durationMillis = 320, easing = FastOutSlowInEasing))
+        }
+    }
+
+    val openDetail: (Book) -> Unit = { book ->
+        overlay = Overlay.Detail(bookId = book.id, key = "book-${book.id}")
+    }
+    val openReader: (Book) -> Unit = { book -> overlay = Overlay.Reader(bookId = book.id) }
+
+    // 装了 / 卸了阅读器插件，这里要跟着变
+    val readers by ReaderRegistry.flow.collectAsState()
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        PicaBackdrop()
+        SharedTransitionLayout {
+            val shared = this
+            AnimatedContent(
+                targetState = overlay,
+                transitionSpec = { overlayPageFade() },
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        val shrink = backShrink.value
+                        scaleX = 1f - BACK_SHRINK_AMOUNT * shrink
+                        scaleY = 1f - BACK_SHRINK_AMOUNT * shrink
+                    },
+                label = "overlayPage",
+            ) { page ->
+                val contentScope = this
+                /** 封面挂变形源；点开时从这块封面长成整页。 */
+                val sourceOf: @Composable (Book) -> Modifier = { book ->
+                    with(shared) { overlayBounds("book-${book.id}", contentScope) }
+                }
+
+                when (page) {
+                    is Overlay.None -> Scaffold(
+                        containerColor = androidx.compose.ui.graphics.Color.Transparent,
+                        // 状态栏 / 导航栏位置由内容自己让，Scaffold 不要再叠一层。
+                        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+                        bottomBar = {
+                            BookBottomBar(
+                                pagerState = pagerState,
+                                onSelect = { target ->
+                                    overlay = Overlay.None
+                                    scope.launch {
+                                        // 隔栏跳转压短时长：中间那几栏还是会被组合，动画越短越少卡。
+                                        if (abs(target.ordinal - pagerState.currentPage) > 1) {
+                                            pagerState.animateScrollToPage(
+                                                page = target.ordinal,
+                                                animationSpec = tween(
+                                                    durationMillis = 260,
+                                                    easing = FastOutSlowInEasing,
+                                                ),
+                                            )
+                                        } else {
+                                            pagerState.animateScrollToPage(target.ordinal)
+                                        }
+                                    }
+                                },
+                            )
+                        },
+                    ) { inner ->
+                        HorizontalPager(
+                            state = pagerState,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(inner)
+                                // 状态栏透明（edge-to-edge），内容自己避开它。
+                                .windowInsetsPadding(WindowInsets.statusBars),
+                            key = { tabs[it].name },
+                        ) { index ->
+                            stateHolder.SaveableStateProvider(tabs[index].name) {
+                                when (tabs[index]) {
+                                    PagerTab.Home -> HomeTab(
+                                        books = books,
+                                        busy = busy,
+                                        onOpen = openDetail,
+                                        onRead = openReader,
+                                        onImport = openPicker,
+                                        onGoShelf = {
+                                            scope.launch { pagerState.animateScrollToPage(PagerTab.Shelf.ordinal) }
+                                        },
+                                        onGoFavorites = {
+                                            scope.launch {
+                                                pagerState.animateScrollToPage(PagerTab.Favorites.ordinal)
+                                            }
+                                        },
+                                        onRefresh = { scope.launch { BookLibrary.refresh(context) } },
+                                        onOpenSettings = {
+                                            scope.launch {
+                                                pagerState.animateScrollToPage(PagerTab.Settings.ordinal)
+                                            }
+                                        },
+                                        sourceOf = sourceOf,
+                                    )
+
+                                    PagerTab.Shelf -> ShelfTab(
+                                        books = books,
+                                        busy = busy,
+                                        onOpen = openDetail,
+                                        onImport = openPicker,
+                                        sourceOf = sourceOf,
+                                    )
+
+                                    PagerTab.Favorites -> FavoritesTab(
+                                        books = books,
+                                        onOpen = openDetail,
+                                        onGoShelf = {
+                                            scope.launch { pagerState.animateScrollToPage(PagerTab.Shelf.ordinal) }
+                                        },
+                                        sourceOf = sourceOf,
+                                    )
+
+                                    PagerTab.Settings -> SettingsTab()
+                                }
+                            }
+                        }
+                    }
+
+                    is Overlay.Detail -> {
+                        val book = books.firstOrNull { it.id == page.bookId }
+                        if (book == null) {
+                            overlay = Overlay.None
+                        } else {
+                            BookDetailPage(
+                                book = book,
+                                modifier = with(shared) { overlayBounds(page.key, contentScope) },
+                                onBack = { overlay = Overlay.None },
+                                onStartReading = { overlay = Overlay.Reader(book.id) },
+                                onToggleFavorite = {
+                                    scope.launch {
+                                        BookLibrary.setFavorite(context, book.id, !book.favorite)
+                                    }
+                                },
+                                onDelete = {
+                                    scope.launch {
+                                        BookLibrary.remove(context, book.id)
+                                        overlay = Overlay.None
+                                        message = "已删除《${book.title}》"
+                                    }
+                                },
+                            )
+                        }
+                    }
+
+                    is Overlay.Reader -> {
+                        val book = books.firstOrNull { it.id == page.bookId }
+                        val reader = remember(book, readers) { book?.let { ReaderRegistry.pick(it) } }
+                        when {
+                            book == null -> {
+                                overlay = Overlay.None
+                            }
+
+                            reader == null -> NoReaderPage(onBack = { overlay = Overlay.None })
+
+                            else -> reader.Reader(book = book, onExit = { overlay = Overlay.None })
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    message?.let { text ->
+        AlertDialog(
+            onDismissRequest = { message = null },
+            confirmButton = { TextButton(onClick = { message = null }) { Text("好") } },
+            text = { Text(text) },
+        )
+    }
+}
+
+@Composable
+private fun BookBottomBar(pagerState: PagerState, onSelect: (PagerTab) -> Unit) {
+    val tabs = PagerTab.entries
+    // 选中态只在这一层读：横滑换页时整页不重组，只有底栏跟着更新。
+    val selected by remember(pagerState) {
+        derivedStateOf { tabs[pagerState.currentPage.coerceIn(tabs.indices)] }
+    }
+    NavigationBar(containerColor = MaterialTheme.colorScheme.surfaceContainer) {
+        tabs.forEach { tab ->
+            val active = tab == selected
+            NavigationBarItem(
+                selected = active,
+                onClick = { onSelect(tab) },
+                icon = {
+                    Icon(
+                        imageVector = if (active) tab.onIcon else tab.offIcon,
+                        contentDescription = tab.label,
+                        modifier = Modifier.size(22.dp),
+                    )
+                },
+                label = {
+                    Text(
+                        text = tab.label,
+                        fontSize = 11.sp,
+                        fontWeight = if (active) FontWeight.Medium else FontWeight.Normal,
+                    )
+                },
+                colors = NavigationBarItemDefaults.colors(
+                    // 选中不要胶囊指示器，只靠图标变体和字色区分
+                    indicatorColor = Color.Transparent,
+                    selectedIconColor = MaterialTheme.colorScheme.onSurface,
+                    selectedTextColor = MaterialTheme.colorScheme.onSurface,
+                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                    unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                ),
+            )
+        }
+    }
+}
+
+/** 没装阅读器插件时的兜底：书架照常，只是打不开书。 */
+@Composable
+private fun NoReaderPage(onBack: () -> Unit) {
+    Surface(color = MaterialTheme.colorScheme.background, modifier = Modifier.fillMaxSize()) {
+        Column(modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.statusBars)) {
+            PageTopBar(title = "打不开这本书", onBack = onBack)
+            Box(
+                modifier = Modifier.fillMaxSize().padding(24.dp),
+                contentAlignment = androidx.compose.ui.Alignment.Center,
+            ) {
+                Text(
+                    text = "没有装能读这本书的阅读器插件。\n去「设置 → 插件」里装上阅读器再回来。",
+                    fontSize = 14.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}

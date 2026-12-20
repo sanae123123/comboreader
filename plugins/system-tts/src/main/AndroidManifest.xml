@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools"
+    package="com.yg.comboreader.plugin.systemtts"
+    android:versionCode="1"
+    android:versionName="1.0.0">
+
+    <application
+        android:label="系统 TTS"
+        android:icon="@drawable/plugin_icon"
+        tools:ignore="MissingApplicationIcon">
+
+        <meta-data
+            android:name="plugin.entryClass"
+            android:value="com.yg.comboreader.plugin.systemtts.PluginEntryClass" />
+
+        <meta-data
+            android:name="plugin.description"
+            android:value="把手机自带的 TTS 引擎包装成插件。离线可用，用作兜底。" />
+    </application>
+</manifest>

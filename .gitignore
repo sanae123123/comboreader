@@ -1,0 +1,22 @@
+# 构建产物
+build/
+app/build/
+*/build/
+*/*/build/
+.gradle/
+.kotlin/
+.tmp/
+captures/
+*.apk
+*.aab
+
+# 本机配置与密钥
+local.properties
+*.jks
+*.keystore
+*.properties.bak
+
+# IDE
+.idea/
+*.iml
+.DS_Store

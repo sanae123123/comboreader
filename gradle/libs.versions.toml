@@ -1,0 +1,37 @@
+[versions]
+agp = "8.12.0"
+kotlin = "2.2.0"
+combolite = "2.0.1"
+aar2apk = "1.1.1"
+coroutines = "1.10.2"
+koin = "4.1.0"
+composeRuntime = "1.9.0"
+composeUi = "1.9.0"
+composeFoundation = "1.9.0"
+composeMaterial3 = "1.3.2"
+composeMaterialIcons = "1.7.8"
+composeActivity = "1.10.1"
+coreKtx = "1.17.0"
+lifecycle = "2.9.2"
+timber = "5.0.1"
+
+[libraries]
+combolite-core = { group = "io.github.lnzz123", name = "combolite-core", version.ref = "combolite" }
+kotlinx-coroutines-android = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-android", version.ref = "coroutines" }
+timber = { group = "com.jakewharton.timber", name = "timber", version.ref = "timber" }
+koin-core = { group = "io.insert-koin", name = "koin-core", version.ref = "koin" }
+compose-runtime = { group = "androidx.compose.runtime", name = "runtime", version.ref = "composeRuntime" }
+compose-ui = { group = "androidx.compose.ui", name = "ui", version.ref = "composeUi" }
+compose-foundation = { group = "androidx.compose.foundation", name = "foundation", version.ref = "composeFoundation" }
+compose-material3 = { group = "androidx.compose.material3", name = "material3", version.ref = "composeMaterial3" }
+compose-material-icons-core = { group = "androidx.compose.material", name = "material-icons-core", version.ref = "composeMaterialIcons" }
+compose-activity = { group = "androidx.activity", name = "activity-compose", version.ref = "composeActivity" }
+androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }
+androidx-lifecycle-runtime = { group = "androidx.lifecycle", name = "lifecycle-runtime-ktx", version.ref = "lifecycle" }
+
+[plugins]
+android-application = { id = "com.android.application", version.ref = "agp" }
+android-library = { id = "com.android.library", version.ref = "agp" }
+kotlin-android = { id = "org.jetbrains.kotlin.android", version.ref = "kotlin" }
+kotlin-compose = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "kotlin" }
+combolite-aar2apk = { id = "io.github.lnzz123.combolite-aar2apk", version.ref = "aar2apk" }

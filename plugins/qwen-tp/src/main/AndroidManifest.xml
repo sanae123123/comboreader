@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools"
+    package="com.yg.comboreader.plugin.qwentp"
+    android:versionCode="1"
+    android:versionName="1.0.0">
+
+    <uses-permission android:name="android.permission.INTERNET" />
+
+    <application
+        android:label="千问 Token Plan"
+        android:icon="@drawable/plugin_icon"
+        tools:ignore="MissingApplicationIcon">
+
+        <meta-data
+            android:name="plugin.entryClass"
+            android:value="com.yg.comboreader.plugin.qwentp.PluginEntryClass" />
+
+        <meta-data
+            android:name="plugin.description"
+            android:value="阿里云 Token Plan 语音合成网关。注册即出现在宿主的 TTS 引擎列表里，宿主无需重新编译。" />
+    </application>
+</manifest>

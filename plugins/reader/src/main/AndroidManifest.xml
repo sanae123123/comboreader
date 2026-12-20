@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools"
+    package="com.yg.comboreader.plugin.reader"
+    android:versionCode="1"
+    android:versionName="1.0.0">
+
+    <application
+        android:label="阅读器"
+        android:icon="@drawable/plugin_icon"
+        tools:ignore="MissingApplicationIcon">
+
+        <meta-data
+            android:name="plugin.entryClass"
+            android:value="com.yg.comboreader.plugin.reader.ReaderPluginEntry" />
+
+        <meta-data
+            android:name="plugin.description"
+            android:value="正文阅读：epub / txt 解析章节、目录跳转、阅读进度回写。主界面通过 ReaderRegistry 拿到它，卸载后书架还在，就是打不开书。" />
+    </application>
+</manifest>

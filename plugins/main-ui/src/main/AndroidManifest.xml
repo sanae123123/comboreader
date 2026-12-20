@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools"
+    package="com.yg.comboreader.plugin.mainui"
+    android:versionCode="1"
+    android:versionName="1.0.0">
+
+    <application
+        android:label="书架"
+        android:icon="@drawable/plugin_icon"
+        tools:ignore="MissingApplicationIcon">
+
+        <meta-data
+            android:name="plugin.entryClass"
+            android:value="com.yg.comboreader.plugin.mainui.PluginEntryClass" />
+
+        <meta-data
+            android:name="plugin.description"
+            android:value="ComboReader 的书架主页：导入 epub/txt、封面墙、删除与进度。宿主本身不含任何界面代码。" />
+    </application>
+</manifest>
