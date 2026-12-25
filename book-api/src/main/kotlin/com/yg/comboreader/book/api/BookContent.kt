@@ -97,9 +97,11 @@ object BookContent {
         resourceUrl: ((String) -> String)? = null,
         /** true：这一话要停在末尾（从下一话翻回来时用），页面自己贴底，图片撑高也跟着贴 */
         anchorBottom: Boolean = false,
+        /** 0..1：重进这本书时停在这一话的哪个位置（按可滚高度的比例），<0 表示按默认落点 */
+        startFraction: Float = -1f,
     ): String = withContext(Dispatchers.IO) {
         val file = File(book.filePath)
-        if (!file.exists()) return@withContext page(emptyList(), style, "", anchorBottom)
+        if (!file.exists()) return@withContext page(emptyList(), style, "", anchorBottom, startFraction)
         runCatching {
             val bodies = ArrayList<String>()
             var css = ""
@@ -118,8 +120,8 @@ object BookContent {
                 if (parts.body.isNotBlank()) bodies.add(parts.body)
                 css = parts.css
             }
-            page(bodies, style, css, anchorBottom)
-        }.getOrElse { page(emptyList(), style, "", anchorBottom) }
+            page(bodies, style, css, anchorBottom, startFraction)
+        }.getOrElse { page(emptyList(), style, "", anchorBottom, startFraction) }
     }
 
     // ---------- epub ----------
@@ -440,6 +442,7 @@ object BookContent {
         style: ReaderStyle,
         extraCss: String = "",
         anchorBottom: Boolean = false,
+        startFraction: Float = -1f,
     ): String {
         val indent = if (style.textIndent) "text-indent:2em;" else ""
         return buildString {
@@ -466,7 +469,7 @@ object BookContent {
             append("</div>")
             append("<div id=\"yg-end\" style=\"height:").append(style.endBlankVh).append("vh\"></div>")
             // 翻到边界的脚本：过了留白再拽够 EDGE_DISTANCE 像素，就通过 JS 桥通知 Kotlin 换话
-            append(edgeScript(anchorBottom, style.topBlankVh, style.endBlankVh))
+            append(edgeScript(anchorBottom, style.topBlankVh, style.endBlankVh, startFraction))
             append("</body></html>")
         }
     }
@@ -475,13 +478,17 @@ object BookContent {
      * 边界翻页脚本：页面自己判断「到底了没有」，越过边界后的位移也由页面自己搬（不回弹），
      * 攒够 [EDGE_DISTANCE] 像素就调 YGBridge.edge(1/-1) 让 Kotlin 换话。Kotlin 只管换话本身。
      */
-    private fun edgeScript(anchorBottom: Boolean, topBlankVh: Int, endBlankVh: Int): String = """
+    private fun edgeScript(anchorBottom: Boolean, topBlankVh: Int, endBlankVh: Int, startFraction: Float): String = """
         <script>
         (function () {
           var ANCHOR_BOTTOM = ${if (anchorBottom) "true" else "false"};
+          var START_FRAC = $startFraction;
           var TOP_VH = $topBlankVh, END_VH = $endBlankVh;
           var root = document.documentElement;
           var lastY = null, fired = false, placed = false, armed = false;
+          // 本页是否被用户碰过：没碰过时出现的滚动是上一页甩过来的残留惯性（或图片改布局），
+          // 一律钉回本页落点、且不许翻话 —— 这是连续翻话被惯性弹回去的根因。
+          var touched = false, driftLogged = false;
 
           function el(id) { return document.getElementById(id); }
           function textBox() { return el('yg-text'); }
@@ -516,6 +523,7 @@ object BookContent {
                 ' y=' + Math.round(window.scrollY) +
                 ' top=' + (t ? t.offsetTop : -1) + ' th=' + (t ? t.offsetHeight : -1) +
                 ' endTop=' + (end ? end.offsetTop : -1) + ' endH=' + (end ? end.offsetHeight : -1) +
+                ' frac=' + (Math.round(window.scrollY / Math.max(1, maxScroll()) * 1000) / 1000) +
                 ' atEnd=' + atHtmlEnd() + ' atStart=' + atHtmlStart());
             } catch (e) {}
           }
@@ -526,10 +534,10 @@ object BookContent {
             fired = true;
             diag('notify ' + dir);
             try { YGBridge.edge(dir); } catch (e) {}
+            // 到了书的头/尾（或这一下没走成）时 Kotlin 不会换页：本页得自己把锁放掉，
+            // 不然这一页之后再滑到边界也再不会翻话了。
+            setTimeout(function () { fired = false; lastTop = window.scrollY; }, 900);
           }
-
-          // Kotlin 换完话会让页面复位：锁上，等下一次触摸。
-          window.__ygReset = function () { fired = true; lastY = null; };
 
           // 元素到文档顶的绝对距离（offsetParent 可能不是 body）
           function absTop(e) {
@@ -562,6 +570,9 @@ object BookContent {
             if (!t) return;
             if (ANCHOR_BOTTOM) {
               window.scrollTo(0, Math.max(0, t.offsetTop + t.offsetHeight - viewH() + 1));
+            } else if (START_FRAC >= 0) {
+              // 重进这本书：还原到上次离开时的位置（图片加载撑高后每帧重算）
+              window.scrollTo(0, Math.round(maxScroll() * START_FRAC));
             } else {
               window.scrollTo(0, Math.max(0, firstContentTop()));
             }
@@ -573,28 +584,39 @@ object BookContent {
           window.addEventListener('resize', function () { sizeBlanks(); });
 
           // 插图陆续解码会改布局：头 6 秒内持续校正落点，用户一动手就停。
+          // 用户没碰之前每一帧都钉回落点，残留惯性抢不过它。
           var stopped = false, t0 = Date.now();
-          document.addEventListener('touchstart', function () { stopped = true; }, true);
+          document.addEventListener('touchstart', function () {
+            stopped = true; touched = true; armed = true;
+          }, true);
           (function loop() {
             if (stopped || Date.now() - t0 > 6000) return;
-            if (ANCHOR_BOTTOM || !placed) place();
+            if (!touched) place();
             requestAnimationFrame(loop);
           })();
 
           setTimeout(function () { armed = true; diag('load'); }, 600);
 
           // 滚到 HTML 边界就自动翻，不用再补一次拖动。
-          var settle = null, lastTop = 0;
+          // 方向只在位置真的变了才更新：滚到边界被钳住后还可能来几条位移不变的 scroll，
+          // 若把「没动」当成反向，就会把这一次翻页吞掉（滑到底了没反应）。
+          var settle = null, lastTop = 0, lastDir = 0;
           document.addEventListener('scroll', function () {
             var top = window.scrollY;
-            var goingDown = top > lastTop;
+            if (top > lastTop) lastDir = 1;
+            else if (top < lastTop) lastDir = -1;
             lastTop = top;
+            if (!touched) {
+              // 还没被用户碰过：这是上一页的惯性在推本页，记一笔，不翻话
+              if (!driftLogged) { driftLogged = true; diag('drift'); }
+              return;
+            }
             if (!armed || fired) return;
             if (settle) clearTimeout(settle);
             settle = setTimeout(function () {
-              if (fired || !armed) return;
-              if (atHtmlEnd() && goingDown) notify(1);
-              else if (atHtmlStart() && !goingDown) notify(-1);
+              if (fired || !armed || !touched) return;
+              if (atHtmlEnd() && lastDir > 0) notify(1);
+              else if (atHtmlStart() && lastDir < 0) notify(-1);
             }, 140);
           }, { passive: true });
 
@@ -604,8 +626,11 @@ object BookContent {
           }, { passive: true });
 
           document.addEventListener('touchmove', function (e) {
-            if (lastY === null || e.touches.length !== 1) return;
+            if (e.touches.length !== 1) { lastY = null; return; }
             var y = e.touches[0].clientY;
+            // 手指在翻页前就按着，新页不会再来一次 touchstart：看到 move 就当用户接管
+            if (!touched) { touched = true; stopped = true; armed = true; }
+            if (lastY === null) { lastY = y; return; }
             var dy = y - lastY;
             lastY = y;
             if (fired) return;

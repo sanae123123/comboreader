@@ -86,6 +86,7 @@ object BookServer {
         style: ReaderStyle,
         port: Int,
         landAtBottom: Boolean = false,
+        startFraction: Float = -1f,
     ): String {
         val q = buildString {
             append("fs=").append(style.fontSizeSp)
@@ -94,7 +95,9 @@ object BookServer {
             append("&fg=").append(style.foreground.trimStart('#'))
             append("&ti=").append(if (style.textIndent) 1 else 0)
             append("&eb=").append(style.endBlankVh)
+            append("&tb=").append(style.topBlankVh)
             if (landAtBottom) append("&lb=1")
+            if (startFraction >= 0f) append("&pos=").append(startFraction)
             append("&v=").append(System.currentTimeMillis())
         }
         return "http://$LOOPBACK:$port/book/${enc(book.id)}/chapter/${chapter.index}?$q"
@@ -152,6 +155,7 @@ object BookServer {
                     style = styleOf(session),
                     resourceUrl = { path -> resourceUrl(book.id, path) },
                     anchorBottom = param(session, "lb") == "1",
+                    startFraction = param(session, "pos")?.toFloatOrNull()?.coerceIn(0f, 1f) ?: -1f,
                 )
             }
             return htmlResponse(html)
@@ -169,6 +173,7 @@ object BookServer {
             foreground = param(session, "fg")?.let { "#$it" } ?: "#1C1B1F",
             textIndent = param(session, "ti") != "0",
             endBlankVh = param(session, "eb")?.toIntOrNull()?.coerceIn(0, 200) ?: 70,
+            topBlankVh = param(session, "tb")?.toIntOrNull()?.coerceIn(0, 200) ?: 75,
         )
 
         private fun resourceResponse(book: Book, rawPath: String?): Response {

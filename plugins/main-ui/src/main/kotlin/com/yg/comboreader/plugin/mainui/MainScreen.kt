@@ -33,7 +33,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.foundation.layout.Column
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -54,9 +53,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -341,20 +338,10 @@ private fun BookBottomBar(pagerState: PagerState, onSelect: (PagerTab) -> Unit) 
                     )
                 },
                 label = {
-                    Text(
-                        text = tab.label,
-                        fontSize = 11.sp,
-                        fontWeight = if (active) FontWeight.Medium else FontWeight.Normal,
-                    )
+                    Text(text = tab.label)
                 },
-                colors = NavigationBarItemDefaults.colors(
-                    // 选中不要胶囊指示器，只靠图标变体和字色区分
-                    indicatorColor = Color.Transparent,
-                    selectedIconColor = MaterialTheme.colorScheme.onSurface,
-                    selectedTextColor = MaterialTheme.colorScheme.onSurface,
-                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                    unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                ),
+                // 不覆写 colors：走 MD3 默认——选中是 secondaryContainer 胶囊 + onSecondaryContainer 图标 + onSurface 文字，
+                // 未选中是 onSurfaceVariant。之前把指示器设成透明、图标设成 onSurface，选中态几乎没有颜色差别。
             )
         }
     }

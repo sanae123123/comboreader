@@ -67,6 +67,8 @@ import com.yg.comboreader.book.api.BookServer
 import com.yg.comboreader.book.api.Chapter
 import com.yg.comboreader.book.api.ReaderStyle
 import com.yg.comboreader.ui.api.PageTopBar
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -95,10 +97,18 @@ internal fun ReaderScreen(book: Book, onExit: () -> Unit) {
 
     // 当前话号：进来先按已存进度落位
     var index by remember(book.id) { mutableIntStateOf(-1) }
+    // 重进时还原到本话内的哪个位置（可滚高度比例），<0 表示按默认落点（正文第一行）
+    var startFraction by remember(book.id) { mutableFloatStateOf(-1f) }
     LaunchedEffect(chapters) {
         val list = chapters ?: return@LaunchedEffect
-        if (index >= 0) return@LaunchedEffect
-        index = if (list.isEmpty()) 0 else (book.progress * list.size).toInt().coerceIn(0, list.size - 1)
+        if (index >= 0 || list.isEmpty()) return@LaunchedEffect
+        // 进度 = 话号 + 话内比例。拆出话号，也拆出话内比例 —— 以前只看话号，
+        // 重进永远回到这一话开头，章中读到一半的位置就丢了。
+        val absolute = (book.progress * list.size).coerceIn(0f, list.size.toFloat())
+        val i = absolute.toInt().coerceIn(0, list.size - 1)
+        index = i
+        val f = absolute - i
+        startFraction = if (f > 0.004f) f.coerceAtMost(0.999f) else -1f
     }
 
     // 往回翻时，新的一话要直接停在末尾（接着往上读）
@@ -108,6 +118,8 @@ internal fun ReaderScreen(book: Book, onExit: () -> Unit) {
     var controlsVisible by remember { mutableStateOf(true) }
     var showToc by remember { mutableStateOf(false) }
     var fraction by remember(index) { mutableFloatStateOf(0f) }
+    // 这一话的 WebView 真正报过一次位置之后才算数，免得换话瞬间拿 0 把存好的位置冲掉
+    var reported by remember(index) { mutableStateOf(false) }
 
     val style = remember(colors.background, colors.onBackground) {
         ReaderStyle(
@@ -124,7 +136,9 @@ internal fun ReaderScreen(book: Book, onExit: () -> Unit) {
 
     val chapter = chapters?.getOrNull(index)
 
-    val pageUrlState = produceState<String?>(initialValue = null, chapter, style, landAtBottom) {
+    val pageUrlState = produceState<String?>(
+        initialValue = null, chapter, style, landAtBottom, startFraction,
+    ) {
         value = if (chapter == null) {
             null
         } else {
@@ -133,31 +147,51 @@ internal fun ReaderScreen(book: Book, onExit: () -> Unit) {
                 null
             } else {
                 BookServer.register(book)
-                BookServer.chapterUrl(book, chapter, style, port, landAtBottom)
+                BookServer.chapterUrl(book, chapter, style, port, landAtBottom, startFraction)
             }
         }
     }
     val pageUrl = pageUrlState.value
 
-    DisposableEffect(book.id) {
-        onDispose { BookServer.unregister(book.id) }
-    }
-
     suspend fun saveProgress(fractionInChapter: Float) {
         if (total == 0 || index < 0) return
         val absolute = index + fractionInChapter
-        BookLibrary.updateProgress(context, book.id, (absolute / total).coerceIn(0f, 1f))
+        val p = (absolute / total).coerceIn(0f, 1f)
+        android.util.Log.i("YGRDR", "save idx=$index frac=$fractionInChapter p=$p")
+        BookLibrary.updateProgress(context, book.id, p)
     }
 
     // 滚动停下 700ms 写一次（fraction 一变就重启，天然防抖）
-    LaunchedEffect(fraction, index, total) {
-        if (total == 0 || index < 0) return@LaunchedEffect
+    LaunchedEffect(fraction, index, total, reported) {
+        if (total == 0 || index < 0 || !reported) return@LaunchedEffect
         delay(700)
         saveProgress(fraction)
     }
 
+    // 离开阅读页（顶栏返回 / 系统返回手势 / 切书）都要把当前位置落盘，不等 700ms 防抖
+    val latestTotal by rememberUpdatedState(total)
+    val latestIndex by rememberUpdatedState(index)
+    val latestFraction by rememberUpdatedState(fraction)
+    val latestReported by rememberUpdatedState(reported)
+    DisposableEffect(book.id) {
+        onDispose {
+            val t = latestTotal
+            val i = latestIndex
+            if (t > 0 && i >= 0 && latestReported) {
+                val p = ((i + latestFraction) / t).coerceIn(0f, 1f)
+                android.util.Log.i("YGRDR", "exit idx=$i frac=$latestFraction p=$p")
+                val app = context.applicationContext
+                CoroutineScope(Dispatchers.IO).launch {
+                    BookLibrary.updateProgress(app, book.id, p)
+                }
+            }
+            BookServer.unregister(book.id)
+        }
+    }
+
     val saveAndExit: () -> Unit = {
-        if (total > 0 && index >= 0) {
+        // 新一话还没加载完就退出：别拿 0 覆盖掉上次存的位置
+        if (total > 0 && index >= 0 && reported) {
             val f = fraction
             scope.launch {
                 val absolute = index + f
@@ -169,13 +203,17 @@ internal fun ReaderScreen(book: Book, onExit: () -> Unit) {
         }
     }
 
-    fun goTo(target: Int, bottom: Boolean) {
-        if (total == 0) return
+    fun goTo(target: Int, bottom: Boolean): Boolean {
+        if (total == 0) return false
         val next = target.coerceIn(0, total - 1)
-        if (next == index) return
+        // 到了第一话再往前 / 最后一话再往后：这一下没有换话，必须让调用方知道，
+        // 否则它设上的 flipPending 等不到 onPageFinished，会把这页永久锁死
+        if (next == index) return false
         landAtBottom = bottom
         enterFrom = if (bottom) -1 else 1
+        startFraction = -1f
         index = next
+        return true
     }
 
     Surface(color = colors.background, modifier = Modifier.fillMaxSize()) {
@@ -199,7 +237,7 @@ internal fun ReaderScreen(book: Book, onExit: () -> Unit) {
                     url = pageUrl,
                     landAtBottom = landAtBottom,
                     enterFrom = enterFrom,
-                    onFraction = { fraction = it },
+                    onFraction = { fraction = it; reported = true },
                     onTap = { controlsVisible = !controlsVisible },
                     onPullPrev = { goTo(index - 1, bottom = true) },
                     onPullNext = { goTo(index + 1, bottom = false) },
@@ -263,6 +301,7 @@ internal fun ReaderScreen(book: Book, onExit: () -> Unit) {
                                 .clickable {
                                     landAtBottom = false
                                     enterFrom = 0
+                                    startFraction = -1f
                                     index = c.index
                                     showToc = false
                                 }
@@ -310,8 +349,8 @@ private fun ReaderWebView(
     enterFrom: Int,
     onFraction: (Float) -> Unit,
     onTap: () -> Unit,
-    onPullPrev: () -> Unit,
-    onPullNext: () -> Unit,
+    onPullPrev: () -> Boolean,
+    onPullNext: () -> Boolean,
 ) {
     val currentFraction by rememberUpdatedState(onFraction)
     val currentTap by rememberUpdatedState(onTap)
@@ -338,6 +377,7 @@ private fun ReaderWebView(
             if (view.tag != url) {
                 view.tag = url
                 view.pendingEnter = currentEnterFrom
+                view.pageReady = false
                 view.loadUrl(url)
             }
         },
@@ -348,8 +388,8 @@ private class BookWebView(context: Context) : WebView(context) {
 
     var onFraction: ((Float) -> Unit)? = null
     var onTap: (() -> Unit)? = null
-    var onPullPrev: (() -> Unit)? = null
-    var onPullNext: (() -> Unit)? = null
+    var onPullPrev: (() -> Boolean)? = null
+    var onPullNext: (() -> Boolean)? = null
     var landAtBottomNextLoad: Boolean = false
 
     /** 新一话进页方向：+1 从下方滑上来，-1 从上方滑下来，0 不播 */
@@ -357,6 +397,12 @@ private class BookWebView(context: Context) : WebView(context) {
 
     /** 一次通知只换一次话：从收到通知到新页面加载完，中间的重复通知全部丢掉 */
     private var flipPending = false
+
+    /** 当前这一页加载完了没有：加载途中触发的滚动位置属于旧文档，不往上报 */
+    internal var pageReady: Boolean = false
+
+    /** 加载没能走到 onPageFinished 时的保险丝，免得这个锁一直锁着 */
+    private val flipWatchdog = Runnable { flipPending = false }
     private val decelerate = android.view.animation.DecelerateInterpolator()
 
     /** 页面脚本调上来的入口：翻到边界 + 继续拽够距离，由它来喊换话 */
@@ -372,18 +418,17 @@ private class BookWebView(context: Context) : WebView(context) {
             post {
                 if (flipPending) return@post
                 val next = if (direction > 0) onPullNext else if (direction < 0) onPullPrev else null
-                // 先把页面自己的翻页进度清掉，再换话；没有下一话时也要清，不然位移会一直累着
-                resetFlipState()
+                // 页面脚本的 fired 已经在 notify 里锁上了；这里不再回注 __ygReset，
+                // 那一步是异步 JS，跑在新文档上会把新页也锁死（连续翻话就断了）
                 if (next == null) return@post
+                // 只有真的换话了才上锁：到头了就这一下没走成，锁着不放会把这一页废掉
+                val moved = next.invoke()
+                if (!moved) return@post
                 flipPending = true
-                next.invoke()
+                removeCallbacks(flipWatchdog)
+                postDelayed(flipWatchdog, 4000)
             }
         }
-    }
-
-    /** 让页面把翻页进度复位：位移归零、状态锁上，直到下一次 touchstart。 */
-    private fun resetFlipState() {
-        runCatching { evaluateJavascript("window.__ygReset&&window.__ygReset()", null) }
     }
 
     private val tapDetector = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
@@ -416,8 +461,10 @@ private class BookWebView(context: Context) : WebView(context) {
         webViewClient = object : WebViewClient() {
             override fun onPageFinished(view: WebView, url: String?) {
                 landAtBottomNextLoad = false
+                pageReady = true
                 view.post {
                     // 新页面天然是干净的，这里是解锁点；落点由页面脚本自己做（见 edgeScript）
+                    removeCallbacks(flipWatchdog)
                     flipPending = false
                     dispatchFraction()
                     playEnter()
@@ -448,7 +495,7 @@ private class BookWebView(context: Context) : WebView(context) {
 
     override fun onScrollChanged(l: Int, t: Int, oldl: Int, oldt: Int) {
         super.onScrollChanged(l, t, oldl, oldt)
-        dispatchFraction()
+        if (pageReady) dispatchFraction()
     }
 
     internal fun dispatchFraction() {
