@@ -1,11 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
 
     <application
         android:name=".HostApp"
+        android:appComponentFactory="com.yg.comboreader.patch.PatchFactory"
+        tools:replace="android:appComponentFactory"
         android:allowBackup="false"
         android:icon="@mipmap/ic_icon"
         android:label="@string/app_name"
@@ -22,6 +25,19 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <meta-data
+            android:name="com.yg.comboreader.patch.HOST_ID"
+            android:value="${hostPatchId}" />
+
+        <!-- 应用自重启用的透明 Activity，跑在独立进程，避免 AlarmManager 在进程死后被 BAL 拦 -->
+        <activity
+            android:name="com.yg.comboreader.patch.api.RelaunchActivity"
+            android:process=":relaunch"
+            android:exported="false"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar"
+            android:launchMode="singleInstance"
+            android:excludeFromRecents="true" />
     </application>
 
 </manifest>

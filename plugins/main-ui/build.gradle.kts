@@ -35,6 +35,7 @@ dependencies {
     compileOnly(project(":book-api"))
     compileOnly(project(":tts-api"))
     compileOnly(project(":ui-api"))
+    compileOnly(project(":patch-api"))
     compileOnly(libs.koin.core)
     compileOnly(libs.compose.runtime)
     compileOnly(libs.compose.ui)

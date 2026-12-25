@@ -8,6 +8,10 @@ plugins {
     alias(libs.plugins.combolite.aar2apk)
 }
 
+// 补丁清单按「版本名#版本号」绑定宿主；改版本时这里和清单要一起走。
+val appVersionName = "0.1.0"
+val appVersionCode = 1
+
 android {
     namespace = "com.yg.comboreader"
     compileSdk = 36
@@ -16,8 +20,9 @@ android {
         applicationId = "com.yg.comboreader"
         minSdk = 26
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = appVersionCode
+        versionName = appVersionName
+        manifestPlaceholders["hostPatchId"] = "$appVersionName#$appVersionCode"
     }
 
     signingConfigs {
@@ -82,9 +87,13 @@ packagePlugins {
 
 dependencies {
     implementation(libs.combolite.core)
+    // 运行时 DEX 级 mixin 引擎（JVM 侧写 dex 用）
+    implementation("org.smali:dexlib2:2.5.2")
+    implementation("com.google.guava:guava:27.1-android")
     implementation(project(":tts-api"))
     implementation(project(":ui-api"))
     implementation(project(":book-api"))
+    implementation(project(":patch-api"))
     implementation(libs.compose.runtime)
     implementation(libs.compose.ui)
     implementation(libs.compose.foundation)
