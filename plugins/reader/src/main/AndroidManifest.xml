@@ -17,5 +17,13 @@
         <meta-data
             android:name="plugin.description"
             android:value="正文阅读：epub / txt 解析章节、目录跳转、阅读进度回写。主界面通过 ReaderRegistry 拿到它，卸载后书架还在，就是打不开书。" />
+
+        <meta-data
+            android:name="plugin.provides"
+            android:value="reader" />
+
+        <meta-data
+            android:name="plugin.optionalRequires"
+            android:value="book.parser" />
     </application>
 </manifest>

@@ -6,7 +6,6 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionLayout
-import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Box
@@ -28,7 +27,6 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.List
 import androidx.compose.material.icons.outlined.Settings
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
@@ -37,6 +35,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import com.yg.comboreader.ui.api.PageTopBar
+import com.yg.comboreader.ui.api.PredictiveBackAlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -83,7 +82,7 @@ private sealed interface Overlay {
     data class Detail(val bookId: String, val key: String) : Overlay
 
     /** 正文交给阅读器插件画，主界面只管把叠层让出来 */
-    data class Reader(val bookId: String) : Overlay
+    data class Reader(val bookId: String, val initialChapter: Int? = null) : Overlay
 }
 
 /**
@@ -132,20 +131,22 @@ fun MainScreen() {
     }
 
     // 预测性返回：手势进度推过来时整页跟着缩，松手才真的退，半途撒手弹回去。
-    val backShrink = remember { Animatable(0f) }
+    val backShrink = rememberPredictiveBackShrink()
     PredictiveBackHandler(enabled = overlay !is Overlay.None) { progress ->
         try {
-            progress.collect { backShrink.snapTo(it.progress.coerceIn(0f, 1f)) }
+            progress.collect { backShrink.snapTo(it.progress) }
             overlay = Overlay.None
-            backShrink.animateTo(0f, tween(durationMillis = 320, easing = FastOutSlowInEasing))
+            backShrink.settle(committed = true)
         } catch (cancelled: CancellationException) {
-            backShrink.animateTo(0f, tween(durationMillis = 180, easing = FastOutSlowInEasing))
+            backShrink.settle(committed = false)
             throw cancelled
         }
     }
     LaunchedEffect(overlay) {
-        if (overlay is Overlay.None && backShrink.value > 0f) {
-            backShrink.animateTo(0f, tween(durationMillis = 320, easing = FastOutSlowInEasing))
+        when {
+            // 打开二级页时保证从原样开始，不带着上一次返回还没播完的缩放。
+            overlay !is Overlay.None -> backShrink.snapTo(0f)
+            backShrink.progress > 0f -> backShrink.settle(committed = true)
         }
     }
 
@@ -167,7 +168,7 @@ fun MainScreen() {
                 modifier = Modifier
                     .fillMaxSize()
                     .graphicsLayer {
-                        val shrink = backShrink.value
+                        val shrink = backShrink.progress
                         scaleX = 1f - BACK_SHRINK_AMOUNT * shrink
                         scaleY = 1f - BACK_SHRINK_AMOUNT * shrink
                     },
@@ -182,6 +183,9 @@ fun MainScreen() {
                 when (page) {
                     is Overlay.None -> Scaffold(
                         containerColor = androidx.compose.ui.graphics.Color.Transparent,
+                        // 容器透明只是为了露出后面的 PicaBackdrop；内容色不能跟着变成 Unspecified，
+                        // 否则下面的 Modifier.clickable 拿不到 ripple 的颜色，按下只剩默认的硬边指示。
+                        contentColor = MaterialTheme.colorScheme.onBackground,
                         // 状态栏 / 导航栏位置由内容自己让，Scaffold 不要再叠一层。
                         contentWindowInsets = WindowInsets(0, 0, 0, 0),
                         bottomBar = {
@@ -274,6 +278,12 @@ fun MainScreen() {
                                 modifier = with(shared) { overlayBounds(page.key, contentScope) },
                                 onBack = { overlay = Overlay.None },
                                 onStartReading = { overlay = Overlay.Reader(book.id) },
+                                onOpenChapter = { chapter ->
+                                    overlay = Overlay.Reader(
+                                        bookId = book.id,
+                                        initialChapter = chapter.index,
+                                    )
+                                },
                                 onToggleFavorite = {
                                     scope.launch {
                                         BookLibrary.setFavorite(context, book.id, !book.favorite)
@@ -300,7 +310,11 @@ fun MainScreen() {
 
                             reader == null -> NoReaderPage(onBack = { overlay = Overlay.None })
 
-                            else -> reader.Reader(book = book, onExit = { overlay = Overlay.None })
+                            else -> reader.Reader(
+                                book = book,
+                                onExit = { overlay = Overlay.None },
+                                initialChapter = page.initialChapter,
+                            )
                         }
                     }
                 }
@@ -309,7 +323,7 @@ fun MainScreen() {
     }
 
     message?.let { text ->
-        AlertDialog(
+        PredictiveBackAlertDialog(
             onDismissRequest = { message = null },
             confirmButton = { TextButton(onClick = { message = null }) { Text("好") } },
             text = { Text(text) },

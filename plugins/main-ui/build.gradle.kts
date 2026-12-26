@@ -11,7 +11,7 @@ android {
     compileSdk = 36
 
     defaultConfig {
-        minSdk = 26
+        minSdk = 24
     }
 
     compileOptions {
@@ -36,6 +36,8 @@ dependencies {
     compileOnly(project(":tts-api"))
     compileOnly(project(":ui-api"))
     compileOnly(project(":patch-api"))
+    compileOnly(project(":capability-api"))
+    compileOnly(project(":mixin-api"))
     compileOnly(libs.koin.core)
     compileOnly(libs.compose.runtime)
     compileOnly(libs.compose.ui)

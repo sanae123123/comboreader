@@ -68,15 +68,14 @@ object BookLibrary {
             var author = ""
             var coverPath: String? = null
 
-            if (ext == "epub") {
-                val meta = EpubMeta.read(target)
-                meta.title?.let { title = it }
-                meta.author?.let { author = it }
-                meta.coverBytes?.let { bytes ->
-                    val cover = File(File(app.filesDir, DIR_COVERS).apply { mkdirs() }, "$id.img")
-                    if (runCatching { cover.writeBytes(bytes) }.isSuccess) {
-                        coverPath = cover.absolutePath
-                    }
+            // 元数据也交给格式解析插件；没有解析器时退回文件名 / 空作者。
+            val meta = BookContent.metadata(app, target, ext)
+            meta?.title?.let { title = it }
+            meta?.author?.let { author = it }
+            meta?.coverBytes?.let { bytes ->
+                val cover = File(File(app.filesDir, DIR_COVERS).apply { mkdirs() }, "$id.img")
+                if (runCatching { cover.writeBytes(bytes) }.isSuccess) {
+                    coverPath = cover.absolutePath
                 }
             }
 

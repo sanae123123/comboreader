@@ -16,6 +16,7 @@ import androidx.compose.ui.unit.sp
 import com.combo.core.api.IPluginEntryClass
 import com.combo.core.model.PluginContext
 import com.yg.comboreader.book.api.Book
+import com.yg.comboreader.book.api.BookContent
 import com.yg.comboreader.ui.api.ReaderProvider
 import com.yg.comboreader.ui.api.ReaderRegistry
 import org.koin.core.module.Module
@@ -34,12 +35,12 @@ class ReaderPluginEntry : IPluginEntryClass {
         override val title: String = "阅读器"
         override val priority: Int = 100
 
-        override fun accepts(book: Book): Boolean =
-            book.format.lowercase() in setOf("epub", "txt")
+        // 有没有解析器决定能读哪些格式；装一个新的格式解析器插件，阅读器自动支持它。
+        override fun accepts(book: Book): Boolean = BookContent.supports(book.format)
 
         @Composable
-        override fun Reader(book: Book, onExit: () -> Unit) {
-            ReaderScreen(book = book, onExit = onExit)
+        override fun Reader(book: Book, onExit: () -> Unit, initialChapter: Int?) {
+            ReaderScreen(book = book, onExit = onExit, initialChapter = initialChapter)
         }
     }
 
@@ -69,7 +70,7 @@ class ReaderPluginEntry : IPluginEntryClass {
                     color = MaterialTheme.colorScheme.onBackground,
                 )
                 Text(
-                    text = "这个插件没有独立主页：在书架里点开一本书就能读。\n支持 epub 的章节与目录、txt 的自动切章，读到哪儿会回写到书架进度。",
+                    text = "这个插件没有独立主页：在书架里点开一本书就能读。\n章节与正文来自格式解析插件，读到哪儿会回写到书架进度。",
                     fontSize = 13.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

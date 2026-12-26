@@ -17,5 +17,9 @@
         <meta-data
             android:name="plugin.description"
             android:value="把手机自带的 TTS 引擎包装成插件。离线可用，用作兜底。" />
+
+        <meta-data
+            android:name="plugin.provides"
+            android:value="tts.engine,tts.engine.system" />
     </application>
 </manifest>

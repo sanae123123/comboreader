@@ -1,8 +1,9 @@
 package com.yg.comboreader.plugin.mainui
 
+import android.app.Application
 import android.content.Context
 import android.media.MediaPlayer
-import androidx.activity.compose.BackHandler
+import androidx.activity.compose.PredictiveBackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
@@ -31,11 +32,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -49,6 +50,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -60,6 +62,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -70,14 +73,23 @@ import androidx.compose.ui.unit.sp
 import com.combo.core.model.PluginInfo
 import com.combo.core.runtime.PluginManager
 import com.combo.core.runtime.installer.InstallerManager
+import com.yg.comboreader.capability.api.PluginActionResult
+import com.yg.comboreader.capability.api.PluginCapabilityDeclaration
+import com.yg.comboreader.capability.api.PluginCapabilityManager
+import com.yg.comboreader.patch.api.PatchHost
 import com.yg.comboreader.tts.api.TtsConfigStore
 import com.yg.comboreader.tts.api.TtsEngine
 import com.yg.comboreader.tts.api.TtsEngineRegistry
 import com.yg.comboreader.tts.api.TtsEnv
 import com.yg.comboreader.tts.api.TtsOutput
 import com.yg.comboreader.tts.api.TtsRequest
+import com.yg.comboreader.ui.api.HostUiContext
 import com.yg.comboreader.ui.api.PageScaffold
 import com.yg.comboreader.ui.api.PageTopBar
+import com.yg.comboreader.ui.api.PredictiveBackAlertDialog
+import com.yg.comboreader.ui.api.SettingsPanelProvider
+import com.yg.comboreader.ui.api.SettingsPanelRegistry
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -98,35 +110,114 @@ private enum class SettingsPage(val title: String) {
     About("关于"),
 }
 
+/** 设置里真正显示的目标：内置二级页，或者插件注册的设置面板。 */
+private sealed interface SettingsTarget {
+    val depth: Int
+
+    data class Page(val page: SettingsPage) : SettingsTarget {
+        override val depth: Int get() = page.ordinal
+    }
+
+    data class Panel(val id: String) : SettingsTarget {
+        override val depth: Int get() = SettingsPage.entries.size
+    }
+}
+
 /**
  * 设置：一级页只有分类入口，每个分类进各自的二级页，返回键/返回箭头回到分类列表。
  */
 @Composable
 internal fun SettingsTab() {
+    val context = LocalContext.current
+    val panels by SettingsPanelRegistry.flow.collectAsState()
     var page by rememberSaveable { mutableStateOf(SettingsPage.Home) }
+    var openPanelId by rememberSaveable { mutableStateOf<String?>(null) }
+    val activePanel = openPanelId?.let { id -> panels.firstOrNull { it.id == id } }
+    val target = activePanel?.let { SettingsTarget.Panel(it.id) } ?: SettingsTarget.Page(page)
+    val backShrink = rememberPredictiveBackShrink()
+    val canGoBack = activePanel != null || page != SettingsPage.Home
 
-    BackHandler(enabled = page != SettingsPage.Home) { page = SettingsPage.Home }
+    fun goBack() {
+        if (activePanel != null) {
+            openPanelId = null
+        } else {
+            page = SettingsPage.Home
+        }
+    }
 
-    AnimatedContent(
-        targetState = page,
-        transitionSpec = {
-            val forward = targetState.ordinal >= initialState.ordinal
-            if (forward) {
-                (slideInHorizontally(tween(220)) { it / 4 } + fadeIn(tween(180))) togetherWith
-                    (slideOutHorizontally(tween(220)) { -it / 8 } + fadeOut(tween(140)))
-            } else {
-                (slideInHorizontally(tween(220)) { -it / 4 } + fadeIn(tween(180))) togetherWith
-                    (slideOutHorizontally(tween(220)) { it / 8 } + fadeOut(tween(140)))
+    // 和主界面的二级页一样：手势推过来时整页跟着缩，松手才真的退，半途撒手弹回去。
+    PredictiveBackHandler(enabled = canGoBack) { progress ->
+        try {
+            progress.collect { backShrink.snapTo(it.progress) }
+            goBack()
+            backShrink.settle(committed = true)
+        } catch (cancelled: CancellationException) {
+            backShrink.settle(committed = false)
+            throw cancelled
+        }
+    }
+
+    LaunchedEffect(canGoBack) {
+        when {
+            // 进入二级页时保证从原样开始，不带着上一次返回还没播完的缩放。
+            canGoBack -> backShrink.snapTo(0f)
+            backShrink.progress > 0f -> backShrink.settle(committed = true)
+        }
+    }
+
+    // 插件被停掉时，它注册的设置面板会消失；这时退回设置首页。
+    LaunchedEffect(openPanelId, panels) {
+        if (openPanelId != null && panels.none { it.id == openPanelId }) {
+            openPanelId = null
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .graphicsLayer {
+                val shrink = backShrink.progress
+                scaleX = 1f - BACK_SHRINK_AMOUNT * shrink
+                scaleY = 1f - BACK_SHRINK_AMOUNT * shrink
+            },
+    ) {
+        AnimatedContent(
+            targetState = target,
+            transitionSpec = {
+                val forward = targetState.depth >= initialState.depth
+                if (forward) {
+                    (slideInHorizontally(tween(220)) { it / 4 } + fadeIn(tween(180))) togetherWith
+                        (slideOutHorizontally(tween(220)) { -it / 8 } + fadeOut(tween(140)))
+                } else {
+                    (slideInHorizontally(tween(220)) { -it / 4 } + fadeIn(tween(180))) togetherWith
+                        (slideOutHorizontally(tween(220)) { it / 8 } + fadeOut(tween(140)))
+                }
+            },
+            label = "settings-page",
+        ) { destination ->
+            when (destination) {
+                is SettingsTarget.Page -> when (destination.page) {
+                    SettingsPage.Home -> SettingsHome(
+                        onOpen = { page = it },
+                        panels = panels,
+                        onOpenPanel = { openPanelId = it },
+                    )
+                    SettingsPage.Voice -> VoicePage(onBack = { goBack() })
+                    SettingsPage.Plugins -> PluginPage(onBack = { goBack() })
+                    SettingsPage.Install -> InstallPage(onBack = { goBack() })
+                    SettingsPage.About -> AboutPage(onBack = { goBack() })
+                }
+
+                is SettingsTarget.Panel -> {
+                    val panel = panels.firstOrNull { it.id == destination.id }
+                    if (panel != null) {
+                        val host = remember(context) {
+                            HostUiContext(appContext = context.applicationContext)
+                        }
+                        panel.Content(host = host, onBack = { goBack() })
+                    }
+                }
             }
-        },
-        label = "settings-page",
-    ) { target ->
-        when (target) {
-            SettingsPage.Home -> SettingsHome(onOpen = { page = it })
-            SettingsPage.Voice -> VoicePage(onBack = { page = SettingsPage.Home })
-            SettingsPage.Plugins -> PluginPage(onBack = { page = SettingsPage.Home })
-            SettingsPage.Install -> InstallPage(onBack = { page = SettingsPage.Home })
-            SettingsPage.About -> AboutPage(onBack = { page = SettingsPage.Home })
         }
     }
 }
@@ -134,7 +225,11 @@ internal fun SettingsTab() {
 /* ───────────────────────── 一级页：分类入口 ───────────────────────── */
 
 @Composable
-private fun SettingsHome(onOpen: (SettingsPage) -> Unit) {
+private fun SettingsHome(
+    onOpen: (SettingsPage) -> Unit,
+    panels: List<SettingsPanelProvider>,
+    onOpenPanel: (String) -> Unit,
+) {
     val context = LocalContext.current
     val engines by TtsEngineRegistry.engines.collectAsState()
     val instances by PluginManager.pluginInstancesFlow.collectAsState()
@@ -186,6 +281,22 @@ private fun SettingsHome(onOpen: (SettingsPage) -> Unit) {
                         onClick = { onOpen(SettingsPage.Install) },
                         showDivider = false,
                     )
+                }
+            }
+            if (panels.isNotEmpty()) {
+                item {
+                    EntryGroup {
+                        panels.forEachIndexed { index, panel ->
+                            EntryRow(
+                                icon = Icons.Filled.Build,
+                                iconTint = MaterialTheme.colorScheme.primary,
+                                title = panel.title,
+                                subtitle = panel.subtitle,
+                                onClick = { onOpenPanel(panel.id) },
+                                showDivider = index != panels.lastIndex,
+                            )
+                        }
+                    }
                 }
             }
             item {
@@ -312,6 +423,7 @@ private fun PluginPage(onBack: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val instances by PluginManager.pluginInstancesFlow.collectAsState()
+    val capState by PluginCapabilityManager.state.collectAsState()
     var tick by remember { mutableIntStateOf(0) }
     val installed = remember(instances, tick) {
         runCatching { PluginManager.getAllInstallPlugins() }.getOrDefault(emptyList())
@@ -321,6 +433,7 @@ private fun PluginPage(onBack: () -> Unit) {
     var lines by remember { mutableStateOf(listOf<String>()) }
     var busyId by remember { mutableStateOf<String?>(null) }
     var pendingStop by remember { mutableStateOf<PluginInfo?>(null) }
+    var pendingRestart by remember { mutableStateOf<PluginInfo?>(null) }
 
     fun append(text: String) {
         lines = (lines + text).takeLast(4)
@@ -329,11 +442,27 @@ private fun PluginPage(onBack: () -> Unit) {
     fun start(info: PluginInfo) {
         scope.launch {
             busyId = info.id
-            val r = runCatching {
-                PluginManager.setPluginEnabled(info.id, true)
-                PluginManager.launchPlugin(info.id)
-            }
-            append(if (r.isSuccess) "已启动 ${info.name}" else "启动失败：${r.exceptionOrNull()?.message}")
+            val message = runCatching { PluginCapabilityManager.startPlugin(context, info.id) }
+                .fold(
+                    onSuccess = { result ->
+                        when (result) {
+                            is PluginActionResult.Success -> {
+                                if (PatchHost.requiresRestart(info.id)) {
+                                    // 先按住自动重启，让用户自己决定现在重启还是稍后。
+                                    PatchHost.cancelPendingRelaunch()
+                                    pendingRestart = info
+                                    "已启动 ${info.name}，等待确认是否重启"
+                                } else {
+                                    "已启动 ${info.name}"
+                                }
+                            }
+                            is PluginActionResult.Blocked -> "启动被阻止：${result.reason}"
+                            is PluginActionResult.Failed -> "启动失败：${result.reason}"
+                        }
+                    },
+                    onFailure = { "启动失败：${it.message}" },
+                )
+            append(message)
             busyId = null
             tick++
         }
@@ -342,11 +471,18 @@ private fun PluginPage(onBack: () -> Unit) {
     fun stop(info: PluginInfo) {
         scope.launch {
             busyId = info.id
-            val r = runCatching {
-                PluginManager.unloadPlugin(info.id)
-                PluginManager.setPluginEnabled(info.id, false)
-            }
-            append(if (r.isSuccess) "已停止 ${info.name}" else "停止失败：${r.exceptionOrNull()?.message}")
+            val message = runCatching { PluginCapabilityManager.stopPlugin(context, info.id) }
+                .fold(
+                    onSuccess = { result ->
+                        when (result) {
+                            is PluginActionResult.Success -> "已停止 ${info.name}"
+                            is PluginActionResult.Blocked -> "未停止：${result.reason}"
+                            is PluginActionResult.Failed -> "停止失败：${result.reason}"
+                        }
+                    },
+                    onFailure = { "停止失败：${it.message}" },
+                )
+            append(message)
             busyId = null
             tick++
         }
@@ -377,6 +513,8 @@ private fun PluginPage(onBack: () -> Unit) {
                     running = instances.containsKey(info.id),
                     isSelf = info.entryClass == OWN_ENTRY,
                     busy = busyId == info.id,
+                    declaration = capState.declarations[info.id],
+                    blockedReason = if (instances.containsKey(info.id)) null else capState.blocked[info.id],
                     onStart = { start(info) },
                     onStop = { pendingStop = info },
                 )
@@ -393,29 +531,67 @@ private fun PluginPage(onBack: () -> Unit) {
     }
 
     pendingStop?.let { info ->
-        val dependents = remember(info.id) {
-            runCatching { PluginManager.getPluginDependentsChain(info.id) }.getOrDefault(emptyList())
+        val capabilityDependents = remember(info.id, capState) {
+            PluginCapabilityManager.hardDependentsOf(info.id)
         }
-        AlertDialog(
+        val frameworkDependents = remember(info.id) {
+            runCatching { PluginManager.getPluginDependentsChain(info.id) }.getOrDefault(emptyList<String>())
+        }
+        val dependents = (capabilityDependents + frameworkDependents).distinct()
+        val blockedByCapabilities = capabilityDependents.isNotEmpty()
+        PredictiveBackAlertDialog(
             onDismissRequest = { pendingStop = null },
             title = { Text("停止 ${info.name}？") },
             text = {
                 Text(
-                    text = if (dependents.isEmpty()) {
-                        "这个插件会从运行时卸载，界面里用到它的地方会立刻失效；随时可以再启动。"
-                    } else {
-                        "这些插件依赖它，停掉后会跟着失效：" + dependents.joinToString("、") { it.toString() }
+                    text = when {
+                        blockedByCapabilities -> "这些插件需要它提供的能力，先停止它们：" +
+                            capabilityDependents.joinToString("、") { id ->
+                                installed.firstOrNull { it.id == id }?.name ?: id
+                            }
+                        dependents.isEmpty() -> "这个插件会从运行时卸载，界面里用到它的地方会立刻失效；随时可以再启动。"
+                        else -> "这些插件依赖它，停掉后会跟着失效：" + dependents.joinToString("、") { it.toString() }
                     },
                     fontSize = 13.sp,
                 )
             },
             confirmButton = {
-                TextButton(onClick = {
-                    pendingStop = null
-                    stop(info)
-                }) { Text("停止") }
+                TextButton(
+                    onClick = {
+                        pendingStop = null
+                        stop(info)
+                    },
+                    enabled = !blockedByCapabilities,
+                ) { Text("停止") }
             },
             dismissButton = { TextButton(onClick = { pendingStop = null }) { Text("取消") } },
+        )
+    }
+
+    pendingRestart?.let { info ->
+        PredictiveBackAlertDialog(
+            onDismissRequest = { pendingRestart = null },
+            title = { Text("立即重启应用？") },
+            text = {
+                Text(
+                    text = "${info.name} 已加载完成，但它登记的补丁需要重启应用后才会生效。是否现在重启？",
+                    fontSize = 13.sp,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        pendingRestart = null
+                        val app = context.applicationContext as? Application
+                        if (app != null) {
+                            PatchHost.relaunch(app)
+                        }
+                    },
+                ) { Text("立即重启") }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingRestart = null }) { Text("稍后") }
+            },
         )
     }
 }
@@ -426,6 +602,8 @@ private fun PluginCard(
     running: Boolean,
     isSelf: Boolean,
     busy: Boolean,
+    declaration: PluginCapabilityDeclaration?,
+    blockedReason: String?,
     onStart: () -> Unit,
     onStop: () -> Unit,
 ) {
@@ -450,6 +628,7 @@ private fun PluginCard(
                     text = when {
                         isSelf && running -> "当前界面"
                         running -> "运行中"
+                        blockedReason != null -> "未加载"
                         else -> "已停止"
                     },
                     active = running,
@@ -463,6 +642,42 @@ private fun PluginCard(
                     lineHeight = 16.sp,
                     modifier = Modifier.padding(top = 8.dp),
                     color = colors.onSurfaceVariant,
+                )
+            }
+
+            if (declaration != null) {
+                val lines = buildList {
+                    if (declaration.loadPriority != 0) {
+                        add("加载优先级：" + declaration.loadPriority)
+                    }
+                    if (declaration.provides.isNotEmpty()) {
+                        add("提供：" + declaration.provides.joinToString("、"))
+                    }
+                    if (declaration.requires.isNotEmpty()) {
+                        add("需要：" + declaration.requires.joinToString("、"))
+                    }
+                    if (declaration.optionalRequires.isNotEmpty()) {
+                        add("可选：" + declaration.optionalRequires.joinToString("、"))
+                    }
+                    if (declaration.mixinTargets.isNotEmpty()) {
+                        add("插件 mixin 目标：" + declaration.mixinTargets.joinToString("、"))
+                    }
+                }
+                lines.forEach { line ->
+                    Text(
+                        text = line,
+                        fontSize = 10.sp,
+                        modifier = Modifier.padding(top = 4.dp),
+                        color = colors.onSurfaceVariant,
+                    )
+                }
+            }
+            if (!running && blockedReason != null) {
+                Text(
+                    text = "未加载：$blockedReason",
+                    fontSize = 10.sp,
+                    modifier = Modifier.padding(top = 6.dp),
+                    color = colors.error,
                 )
             }
 
@@ -542,7 +757,11 @@ private fun InstallPage(onBack: () -> Unit) {
             when (val result = PluginManager.installerManager.installPlugin(tmp, true)) {
                 is InstallerManager.InstallResult.Success -> {
                     append("已安装 ${result.pluginInfo.name} ${result.pluginInfo.versionName}")
-                    PluginManager.loadEnabledPlugins()
+                    val report = PluginCapabilityManager.loadEnabled(context)
+                    append(
+                        "能力依赖装载：新装入 ${report.loaded.size} 个" +
+                            if (report.blocked.isNotEmpty()) "；${report.blocked.size} 个未加载" else ""
+                    )
                 }
 
                 is InstallerManager.InstallResult.Failure -> append("安装失败：${result.reason}")
@@ -594,8 +813,11 @@ private fun InstallPage(onBack: () -> Unit) {
                             OutlinedButton(
                                 onClick = {
                                     scope.launch {
-                                        val count = PluginManager.loadEnabledPlugins()
-                                        append("已重新加载，运行中 $count 个")
+                                        val report = PluginCapabilityManager.loadEnabled(context)
+                                        append(
+                                            "已按能力依赖重新加载：新装入 ${report.loaded.size} 个" +
+                                                if (report.blocked.isNotEmpty()) "；${report.blocked.size} 个未加载" else ""
+                                        )
                                     }
                                 },
                                 enabled = !busy,

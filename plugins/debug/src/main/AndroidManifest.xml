@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools"
+    package="com.yg.comboreader.plugin.debug"
+    android:versionCode="1"
+    android:versionName="1.0.0">
+
+    <application
+        android:label="调试"
+        android:icon="@drawable/plugin_icon"
+        tools:ignore="MissingApplicationIcon">
+
+        <meta-data
+            android:name="plugin.entryClass"
+            android:value="com.yg.comboreader.plugin.debug.PluginEntryClass" />
+
+        <meta-data
+            android:name="plugin.description"
+            android:value="调试插件：运行时动态 mixin 测试（宿主 hook + system-tts 插件间 hook），启用后在设置里提供调试面板。默认停用。" />
+
+        <meta-data
+            android:name="plugin.provides"
+            android:value="debug.tools" />
+
+        <meta-data
+            android:name="plugin.loadPriority"
+            android:value="500" />
+    </application>
+</manifest>

@@ -29,7 +29,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.List
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -67,6 +66,7 @@ import com.yg.comboreader.book.api.BookServer
 import com.yg.comboreader.book.api.Chapter
 import com.yg.comboreader.book.api.ReaderStyle
 import com.yg.comboreader.ui.api.PageTopBar
+import com.yg.comboreader.ui.api.PredictiveBackAlertDialog
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -84,7 +84,7 @@ import kotlinx.coroutines.launch
  * - 点一下正文：顶栏 / 底栏弹出，再点一下收回
  */
 @Composable
-internal fun ReaderScreen(book: Book, onExit: () -> Unit) {
+internal fun ReaderScreen(book: Book, onExit: () -> Unit, initialChapter: Int? = null) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val colors = MaterialTheme.colorScheme
@@ -95,20 +95,13 @@ internal fun ReaderScreen(book: Book, onExit: () -> Unit) {
     val chapters = chaptersState.value
     val total = chapters?.size ?: 0
 
-    // 当前话号：进来先按已存进度落位
-    var index by remember(book.id) { mutableIntStateOf(-1) }
+    // 当前话号：进来先按已存进度落位；从详情页点章节进来时按 initialChapter 落位
+    var index by remember(book.id, initialChapter) { mutableIntStateOf(-1) }
     // 重进时还原到本话内的哪个位置（可滚高度比例），<0 表示按默认落点（正文第一行）
-    var startFraction by remember(book.id) { mutableFloatStateOf(-1f) }
-    LaunchedEffect(chapters) {
-        val list = chapters ?: return@LaunchedEffect
-        if (index >= 0 || list.isEmpty()) return@LaunchedEffect
-        // 进度 = 话号 + 话内比例。拆出话号，也拆出话内比例 —— 以前只看话号，
-        // 重进永远回到这一话开头，章中读到一半的位置就丢了。
-        val absolute = (book.progress * list.size).coerceIn(0f, list.size.toFloat())
-        val i = absolute.toInt().coerceIn(0, list.size - 1)
-        index = i
-        val f = absolute - i
-        startFraction = if (f > 0.004f) f.coerceAtMost(0.999f) else -1f
+    var startFraction by remember(book.id, initialChapter) { mutableFloatStateOf(-1f) }
+    // 从详情页点某一章进来：章节是从开头读，WebView 还没报位置时也要先把进度记上
+    var pendingInitialReport by remember(book.id, initialChapter) {
+        mutableStateOf(initialChapter != null)
     }
 
     // 往回翻时，新的一话要直接停在末尾（接着往上读）
@@ -120,6 +113,31 @@ internal fun ReaderScreen(book: Book, onExit: () -> Unit) {
     var fraction by remember(index) { mutableFloatStateOf(0f) }
     // 这一话的 WebView 真正报过一次位置之后才算数，免得换话瞬间拿 0 把存好的位置冲掉
     var reported by remember(index) { mutableStateOf(false) }
+
+    LaunchedEffect(chapters, initialChapter) {
+        val list = chapters ?: return@LaunchedEffect
+        if (index >= 0 || list.isEmpty()) return@LaunchedEffect
+        if (initialChapter != null) {
+            // 详情页章节行点进来：直接落在那一章开头
+            index = initialChapter.coerceIn(0, list.size - 1)
+            startFraction = -1f
+            return@LaunchedEffect
+        }
+        // 进度 = 话号 + 话内比例。拆出话号，也拆出话内比例 —— 以前只看话号，
+        // 重进永远回到这一话开头，章中读到一半的位置就丢了。
+        val absolute = (book.progress * list.size).coerceIn(0f, list.size.toFloat())
+        val i = absolute.toInt().coerceIn(0, list.size - 1)
+        index = i
+        val f = absolute - i
+        startFraction = if (f > 0.004f) f.coerceAtMost(0.999f) else -1f
+    }
+
+    LaunchedEffect(index, total) {
+        if (pendingInitialReport && index >= 0 && total > 0) {
+            pendingInitialReport = false
+            reported = true
+        }
+    }
 
     val style = remember(colors.background, colors.onBackground) {
         ReaderStyle(
@@ -287,7 +305,7 @@ internal fun ReaderScreen(book: Book, onExit: () -> Unit) {
     if (showToc && chapters != null) {
         val listState = rememberLazyListState()
         LaunchedEffect(showToc) { if (index >= 0) listState.scrollToItem(index) }
-        AlertDialog(
+        PredictiveBackAlertDialog(
             onDismissRequest = { showToc = false },
             confirmButton = { TextButton(onClick = { showToc = false }) { Text("关闭") } },
             title = { Text("目录 · 共 ${chapters.size} 话") },

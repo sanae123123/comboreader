@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools"
+    package="com.yg.comboreader.plugin.patchmanager"
+    android:versionCode="1"
+    android:versionName="1.0.0">
+
+    <application
+        android:label="插件补丁管理"
+        android:icon="@drawable/plugin_icon"
+        tools:ignore="MissingApplicationIcon">
+
+        <meta-data
+            android:name="plugin.entryClass"
+            android:value="com.yg.comboreader.plugin.patchmanager.PluginEntryClass" />
+
+        <meta-data
+            android:name="plugin.description"
+            android:value="最先加载的插件补丁管理插件：织入宿主 PluginLifecycleManager；支持其他插件的 @Mixin 在目标插件实例化前直接生效，mixin 源插件的优先级必须高于目标插件。" />
+
+        <meta-data
+            android:name="plugin.provides"
+            android:value="patch.manager" />
+
+        <meta-data
+            android:name="plugin.loadPriority"
+            android:value="10000" />
+    </application>
+</manifest>

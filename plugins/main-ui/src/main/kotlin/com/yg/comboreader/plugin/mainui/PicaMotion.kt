@@ -4,6 +4,7 @@ import androidx.compose.animation.AnimatedVisibilityScope
 import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionScope
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -18,9 +19,14 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 
 /**
  * 和 PicaCompose 同一套观感：
@@ -96,3 +102,48 @@ internal fun PicaBackdrop(modifier: Modifier = Modifier) {
 
 /** 预测性返回时整页最多缩掉的比例：够看出「退了一层」就行。 */
 internal const val BACK_SHRINK_AMOUNT = 0.04f
+
+/**
+ * 预测性返回手势驱动的整页缩放进度。
+ *
+ * 复位动画必须跑在 composition 自己的协程里，不能跟在 `PredictiveBackHandler` 的回调协程里：
+ * 返回确认后页面的 enabled 会变成 false，回调实例随即被取消，写在回调里的 animateTo 会一起被掐断，
+ * 页面就停在半缩放状态。
+ */
+internal class PredictiveBackShrinkState(
+    private val scope: CoroutineScope,
+) {
+    private val shrink = Animatable(0f)
+    private var settleJob: Job? = null
+
+    /** 0 = 原样，1 = 手势走到头。 */
+    val progress: Float
+        get() = shrink.value
+
+    /** 跟手阶段：直接对齐手势进度，同时让正在进行的回弹让位。 */
+    suspend fun snapTo(value: Float) {
+        settleJob?.cancel()
+        settleJob = null
+        shrink.snapTo(value.coerceIn(0f, 1f))
+    }
+
+    /** 手势结束（确认或取消）后的复位，不依赖手势回调协程的存活。 */
+    fun settle(committed: Boolean) {
+        settleJob?.cancel()
+        settleJob = scope.launch {
+            shrink.animateTo(
+                targetValue = 0f,
+                animationSpec = tween(
+                    durationMillis = if (committed) 320 else 180,
+                    easing = FastOutSlowInEasing,
+                ),
+            )
+        }
+    }
+}
+
+@Composable
+internal fun rememberPredictiveBackShrink(): PredictiveBackShrinkState {
+    val scope = rememberCoroutineScope()
+    return remember(scope) { PredictiveBackShrinkState(scope) }
+}

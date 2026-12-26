@@ -1,11 +1,15 @@
 package com.yg.comboreader
 
+import android.content.Context
+import android.os.Build
+import android.util.Log
 import com.combo.core.model.PluginCrashInfo
 import com.combo.core.runtime.PluginManager
 import com.combo.core.runtime.ValidationStrategy
 import com.combo.core.runtime.app.BaseHostApplication
 import com.combo.core.security.crash.IPluginCrashCallback
 import com.combo.core.security.crash.PluginCrashHandler
+import com.yg.comboreader.patch.LegacyPatchInstaller
 import timber.log.Timber
 
 /**
@@ -13,6 +17,19 @@ import timber.log.Timber
  * 它**不认识任何具体功能**，TTS 引擎、以后的阅读器本体都以插件形式接入。
  */
 class HostApp : BaseHostApplication(), IPluginCrashCallback {
+
+    override fun attachBaseContext(base: Context) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
+            try {
+                // Android 7/8 没有 AppComponentFactory，只能在 Application 回调里
+                // 反射把补丁 dex 插到 App 自己的 PathClassLoader 最前面。
+                LegacyPatchInstaller.install(base.applicationInfo, base.classLoader)
+            } catch (t: Throwable) {
+                Log.w("HostApp", "低版本补丁注入失败，继续无补丁启动", t)
+            }
+        }
+        super.attachBaseContext(base)
+    }
 
     override fun onCreate() {
         super.onCreate()

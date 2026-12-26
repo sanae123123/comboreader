@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools"
+    package="com.yg.comboreader.plugin.formatparser"
+    android:versionCode="1"
+    android:versionName="1.0.0">
+
+    <application
+        android:label="格式解析"
+        android:icon="@drawable/plugin_icon"
+        tools:ignore="MissingApplicationIcon">
+
+        <meta-data
+            android:name="plugin.entryClass"
+            android:value="com.yg.comboreader.plugin.formatparser.FormatParserPluginEntry" />
+
+        <meta-data
+            android:name="plugin.description"
+            android:value="内置电子书解析器：EPUB / TXT 的元数据、章节、正文 HTML 与资源读取。一个解析器可以同时声明多个格式，新格式可另装解析器插件扩展。" />
+
+        <meta-data
+            android:name="plugin.provides"
+            android:value="book.parser" />
+    </application>
+</manifest>

@@ -18,7 +18,7 @@ android {
 
     defaultConfig {
         applicationId = "com.yg.comboreader"
-        minSdk = 26
+        minSdk = 24
         targetSdk = 36
         versionCode = appVersionCode
         versionName = appVersionName
@@ -94,6 +94,8 @@ dependencies {
     implementation(project(":ui-api"))
     implementation(project(":book-api"))
     implementation(project(":patch-api"))
+    implementation(project(":capability-api"))
+    implementation(project(":mixin-api"))
     implementation(libs.compose.runtime)
     implementation(libs.compose.ui)
     implementation(libs.compose.foundation)

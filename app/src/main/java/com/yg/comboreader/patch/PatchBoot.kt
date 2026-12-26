@@ -9,8 +9,13 @@ import java.io.File
 import java.security.MessageDigest
 
 /**
- * 补丁引导的实际逻辑：读 `files/patches/manifest.json`，校验后把补丁 dex
- * 放到 base APK 前面，返回携带补丁的 DexClassLoader。
+ * 补丁引导的实际逻辑：读 `files/patches/manifest.json`，校验后准备补丁 dex。
+ *
+ * 两种入口：
+ *  - Android 9+：`PatchFactory` 在 AppComponentFactory 阶段调用 [create]，把补丁 dex
+ *    和 base APK 一起放进新的 DexClassLoader。
+ *  - Android 7/8：`HostApp.attachBaseContext` 调 [LegacyPatchInstaller]，把同一批补丁
+ *    dex 反射前置到 App 自己的 PathClassLoader。
  *
  * 清单格式：
  * {
@@ -29,6 +34,36 @@ internal object PatchBoot {
     private const val HOST_ID_META = "com.yg.comboreader.patch.HOST_ID"
 
     fun create(cl: ClassLoader, ai: ApplicationInfo): ClassLoader? {
+        val patchDexes = prepare(ai)
+        if (patchDexes.isEmpty()) {
+            return null
+        }
+        val paths = ArrayList<String>(patchDexes.size + 2)
+        for (dex in patchDexes) {
+            paths.add(dex.absolutePath)
+        }
+        paths.add(ai.sourceDir)
+        ai.splitSourceDirs?.let { paths.addAll(it) }
+
+        val optDir = File(ai.dataDir, "code_cache/patch-opt").apply { mkdirs() }
+        val loader = DexClassLoader(
+            paths.joinToString(File.pathSeparator),
+            optDir.absolutePath,
+            ai.nativeLibraryDir,
+            cl.parent,
+        )
+        Log.i(TAG, "补丁 loader 就绪：${patchDexes.joinToString { it.name }}")
+        return loader
+    }
+
+    /**
+     * 生成/收集本次启动可用的补丁 dex，返回顺序就是优先级：runtime-patch 最前，
+     * 然后是 files/patches 里的静态补丁（priority 大的在前）。
+     *
+     * Android 9+ 由 [create] 放进新的 DexClassLoader；Android 7/8 没有
+     * AppComponentFactory，由 LegacyPatchInstaller 反射前置到 App 的 PathClassLoader。
+     */
+    internal fun prepare(ai: ApplicationInfo): List<File> {
         val hostId = ai.metaData?.getString(HOST_ID_META)
         val dir = File(ai.dataDir, "files/patches")
         // 优先级高的在前；DexClassLoader 按 dexPath 顺序解析同名类。
@@ -52,9 +87,9 @@ internal object PatchBoot {
         val runtimePatch = result?.patchDex
         if (items.isEmpty() && runtimePatch == null) {
             Log.i(TAG, "没有可用补丁")
-            return null
+            return emptyList()
         }
-        val paths = ArrayList<String>(items.size + 2)
+        val patchDexes = ArrayList<File>(items.size + 1)
         if (runtimePatch != null) {
             try {
                 runtimePatch.setReadOnly()
@@ -62,7 +97,7 @@ internal object PatchBoot {
                 Log.w(TAG, "设置 runtime-patch 只读失败", e)
             }
             // 运行时 mixin 叠在静态补丁之上，排最前。
-            paths.add(runtimePatch.absolutePath)
+            patchDexes.add(runtimePatch)
             Log.i(TAG, "运行时 mixin 补丁：${runtimePatch.absolutePath}")
         }
         for (item in items) {
@@ -74,20 +109,9 @@ internal object PatchBoot {
             } catch (e: Throwable) {
                 Log.w(TAG, "补丁 ${item.id} 设置只读失败", e)
             }
-            paths.add(item.dex.absolutePath)
+            patchDexes.add(item.dex)
         }
-        paths.add(ai.sourceDir)
-        ai.splitSourceDirs?.let { paths.addAll(it) }
-
-        val optDir = File(ai.dataDir, "code_cache/patch-opt").apply { mkdirs() }
-        val loader = DexClassLoader(
-            paths.joinToString(File.pathSeparator),
-            optDir.absolutePath,
-            ai.nativeLibraryDir,
-            cl.parent,
-        )
-        Log.i(TAG, "补丁 loader 就绪：static=${items.joinToString { it.id }} runtime=${runtimePatch != null}")
-        return loader
+        return patchDexes
     }
 
     /**

@@ -178,13 +178,13 @@ object BookServer {
 
         private fun resourceResponse(book: Book, rawPath: String?): Response {
             val path = rawPath?.let { dec(it) } ?: return plain(Response.Status.BAD_REQUEST, "p missing")
-            val bytes = BookContent.readResource(File(book.filePath), path)
+            val resource = kotlinx.coroutines.runBlocking { BookContent.resource(appContext, book, path) }
                 ?: return plain(Response.Status.NOT_FOUND, "resource missing")
             return newFixedLengthResponse(
                 Response.Status.OK,
-                BookContent.mimeOfPath(path),
-                ByteArrayInputStream(bytes),
-                bytes.size.toLong(),
+                resource.mimeType,
+                ByteArrayInputStream(resource.bytes),
+                resource.bytes.size.toLong(),
             ).apply {
                 addHeader("Cache-Control", "public, max-age=86400")
             }

@@ -9,10 +9,13 @@ plugins {
 // 插件模块的“出包”配置：aar -> 独立 APK，并用宿主同一把钥匙签名（ComboLite 的 Strict 校验要求同签）
 aar2apk {
     modules {
+        module(":plugins:patch-manager")
         module(":plugins:qwen-tp")
         module(":plugins:system-tts")
         module(":plugins:main-ui")
+        module(":plugins:format-parser")
         module(":plugins:reader")
+        module(":plugins:debug")
     }
 
     signing {

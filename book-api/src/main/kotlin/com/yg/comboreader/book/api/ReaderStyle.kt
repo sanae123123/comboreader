@@ -3,7 +3,7 @@ package com.yg.comboreader.book.api
 /**
  * 阅读页的排版参数。
  *
- * 颜色 / 字号由界面按当前主题算好后交给 [BookContent.chapterHtml]，
+ * 颜色 / 字号由界面按当前主题算好后交给格式解析器的 chapterHtml，
  * 由 Kotlin 侧拼进 HTML 的 `<style>` 里 —— WebView 只负责把这份文档画出来，
  * 不参与任何解析、取资源、算样式的活。
  */

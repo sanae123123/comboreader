@@ -17,5 +17,13 @@
         <meta-data
             android:name="plugin.description"
             android:value="ComboReader 的书架主页：导入 epub/txt、封面墙、删除与进度。宿主本身不含任何界面代码。" />
+
+        <meta-data
+            android:name="plugin.provides"
+            android:value="ui.main" />
+
+        <meta-data
+            android:name="plugin.optionalRequires"
+            android:value="reader,tts.engine,book.parser" />
     </application>
 </manifest>

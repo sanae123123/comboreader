@@ -28,8 +28,15 @@ interface ReaderProvider {
     /** 这本书能不能读。默认都能。 */
     fun accepts(book: Book): Boolean = true
 
+    /**
+     * @param initialChapter 从详情页的章节行点进来时，指定从哪一章开始（章节列表下标）。
+     * 传 null 表示按 [Book.progress] 续读。
+     *
+     * 注意：这个 `@Composable` 接口方法不要带默认参数。Compose 编译器会给接口签名和
+     * 实现类签名生成不同的 `$default` 参数，运行时直接 `AbstractMethodError`。
+     */
     @Composable
-    fun Reader(book: Book, onExit: () -> Unit)
+    fun Reader(book: Book, onExit: () -> Unit, initialChapter: Int?)
 }
 
 /**

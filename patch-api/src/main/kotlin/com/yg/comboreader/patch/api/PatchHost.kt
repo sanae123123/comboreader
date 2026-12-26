@@ -1,8 +1,12 @@
 package com.yg.comboreader.patch.api
 
 import android.app.Application
+import android.content.Context
 import android.content.Intent
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
+import com.combo.core.runtime.PluginManager
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -13,23 +17,39 @@ import java.util.zip.ZipFile
  * 插件 ↔ 宿主的 mixin 注册入口。
  *
  * 插件在 onLoad 里调用 [ensure]：宿主检查这个插件是否已经注册/生效了 mixin
- * （版本、版本码、内容哈希都要匹配）。没有或不匹配时，宿主把插件 APK 里的
- * assets/mixin.dex 复制到 files/mixins/ 并登记到 manifest.json；
+ * （版本、版本码、内容哈希都要匹配）。没有或不匹配时，宿主从插件 APK 的
+ * classes*.dex 里提取带 @Mixin 的类生成补丁 dex（旧版 assets/mixin.dex 仍然兼容），
+ * 写到 files/mixins/ 并登记到 manifest.json；
  * 下次进程启动时由应用启动阶段的 RuntimeMixinEngine 应用。
+ *
+ * 目标类属于其他插件的 @Mixin 不在这里登记成宿主补丁（那样只会要求一次无意义的重启）；
+ * 它们由补丁管理插件在目标插件实例化前直接写进该插件的类加载路径。
+ *
+ * 一次启动会加载多个插件，每个带 mixin 的插件都会各自调用 [ensure]。注册本身只登记
+ * 并排一次「待重启」；宿主在一批插件加载完成后调用
+ * [flushRelaunch]，把这一批注册合并成一次重启。没有宿主调 flush 时（例如运行时单独
+ * 启用插件）由定时兜底触发，同样只触发一次。
+ *
+ * 手动启动插件后宿主可以先 [cancelPendingRelaunch] 取消兜底，再问用户是否立即重启；
+ * [requiresRestart] 表示某个插件的宿主 mixin 已登记但尚未生效。
  *
  * 状态返回值：
  *   APPLIED                 本次启动已经生效
  *   PENDING_RESTART         已注册且版本匹配，等下次重启生效
  *   REGISTERED_NEXT_RESTART 本次刚注册，等下次重启生效
- *   NO_MIXIN                插件 APK 里没有 assets/mixin.dex（如之前有登记，会被移除）
+ *   NO_MIXIN                插件 APK 里没有 @Mixin 类，也没有 assets/mixin.dex（如之前有登记，会被移除）
  *   NO_HOST_ID / REGISTER_FAILED
  */
 object PatchHost {
 
     private const val TAG = "PatchHost"
     private const val HOST_ID_META = "com.yg.comboreader.patch.HOST_ID"
-    private const val MIXIN_ASSET = "mixin.dex"
+    /** 旧版插件把预编译好的补丁包放在 assets/mixin.dex；新插件直接编进 classes*.dex。 */
+    private const val LEGACY_MIXIN_ASSET = "mixin.dex"
     private const val MIXIN_DIR = "mixins"
+
+    /** 本次进程启动后，哪些插件的宿主 mixin 已登记但还没生效。 */
+    private val restartRequiredPlugins = HashSet<String>()
 
     @Synchronized
     fun ensure(
@@ -55,6 +75,7 @@ object PatchHost {
             if (removeManifestEntry(manifest, pluginId, dir, manifestFile)) {
                 Log.i(TAG, "插件 $pluginId 没有 mixin，已移除旧条目")
             }
+            restartRequiredPlugins.remove(pluginId)
             return "NO_MIXIN"
         }
 
@@ -68,8 +89,10 @@ object PatchHost {
 
         if (manifestMatches) {
             if (isApplied(dir, hostId, pluginId, pluginVersion, pluginVersionCode, sha)) {
+                restartRequiredPlugins.remove(pluginId)
                 return "APPLIED"
             }
+            restartRequiredPlugins.add(pluginId)
             return "PENDING_RESTART"
         }
 
@@ -102,22 +125,109 @@ object PatchHost {
         writeManifest(manifestFile, manifest)
         Log.i(
             TAG,
-            "已注册插件 mixin：$pluginId ($pluginVersion#$pluginVersionCode) -> $dexName，自动重启生效"
+            "已注册插件 mixin：$pluginId ($pluginVersion#$pluginVersionCode) -> $dexName，等待合并重启"
         )
-        // 刚刚完成注册：安排一次自重启，让下次启动的引擎应用它。
-        relaunch(app)
+        restartRequiredPlugins.add(pluginId)
+        // 只登记待重启；宿主在一批插件加载完后统一调 flushRelaunch。
+        scheduleRelaunch(app)
         return "REGISTERED_NEXT_RESTART"
     }
 
+    // ------------------------------------------------------------ 重启批处理
+
+    private const val RELAUNCH_FALLBACK_MS = 5000L
+    private const val RELAUNCH_GRACE_MS = 250L
+    private const val RELAUNCH_IDLE = 0
+    private const val RELAUNCH_QUEUED = 1
+    private const val RELAUNCH_FIRED = 2
+
+    private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
+    private var relaunchState = RELAUNCH_IDLE
+    private var pendingRelaunch: Runnable? = null
+
+    /** 当前这批插件加载是否登记了需要重启才能生效的补丁。 */
+    @Synchronized
+    fun isRelaunchPending(): Boolean = relaunchState == RELAUNCH_QUEUED
+
     /**
-     * 触发一次应用自重启：启动独立进程里的 [RelaunchActivity]（透明），由它结束主进程
+     * 指定插件本次登记的宿主 mixin 是否还没生效。
+     * 手动启动后宿主用它决定要不要提示用户重启；失败或没有宿主 mixin 时为 false。
+     */
+    @Synchronized
+    fun requiresRestart(pluginId: String): Boolean = pluginId in restartRequiredPlugins
+
+    /**
+     * 取消还没触发的兜底自动重启。用户选择“稍后”或者要先弹框询问时调用；
+     * 已经登记到 files/mixins 的补丁不受影响，下次冷启动仍会生效。
+     */
+    @Synchronized
+    fun cancelPendingRelaunch() {
+        if (relaunchState != RELAUNCH_QUEUED) return
+        pendingRelaunch?.let { mainHandler.removeCallbacks(it) }
+        pendingRelaunch = null
+        relaunchState = RELAUNCH_IDLE
+        Log.i(TAG, "已取消待执行的自动重启，等待用户选择")
+    }
+
+    /**
+     * 宿主在一批插件加载完后调用：把这一批 [ensure] 登记的 mixin 合并成一次重启。
+     * 没有待重启时什么都不做；重复调用安全。
+     */
+    fun flushRelaunch(context: Context) {
+        synchronized(this) {
+            if (relaunchState != RELAUNCH_QUEUED) return
+            pendingRelaunch?.let { mainHandler.removeCallbacks(it) }
+            pendingRelaunch = null
+        }
+        Log.i(TAG, "插件加载完成，合并 mixin 注册后重启")
+        val appContext = context.applicationContext
+        // 留一点时间给 onLoad 里异步发起的登记；期间状态仍是 QUEUED，新登记不会另排重启。
+        mainHandler.postDelayed({ fireRelaunch(appContext) }, RELAUNCH_GRACE_MS)
+    }
+
+    @Synchronized
+    private fun scheduleRelaunch(context: Context) {
+        if (relaunchState != RELAUNCH_IDLE) return
+        relaunchState = RELAUNCH_QUEUED
+        val appContext = context.applicationContext
+        val runnable = Runnable { fireRelaunch(appContext) }
+        pendingRelaunch = runnable
+        mainHandler.postDelayed(runnable, RELAUNCH_FALLBACK_MS)
+        Log.i(TAG, "已登记待重启；等宿主合并本批 mixin 注册（兜底 ${RELAUNCH_FALLBACK_MS}ms）")
+    }
+
+    private fun fireRelaunch(context: Context) {
+        synchronized(this) {
+            if (relaunchState != RELAUNCH_QUEUED) return
+            relaunchState = RELAUNCH_FIRED
+            pendingRelaunch = null
+        }
+        startRelaunch(context)
+    }
+
+    /**
+     * 触发一次应用自重启：启动独立进程里的 [RelaunchActivity]（重启界面），由它结束主进程
      * 并重新拉起主界面。Android 14+ 上从已死亡进程用 AlarmManager 拉 Activity 会被 BAL 拦，
-     * 所以这里用「可见的透明 Activity 在另一个进程里启动主界面」的方式。
-     * 宿主或插件都可以调用；ensure 刚注册完 mixin 时会在内部调用它。
+     * 所以这里用「可见的 Activity 在另一个进程里启动主界面」的方式。
+     * 宿主或插件也可以直接调用；本进程内只会真正触发一次，后续调用会被忽略。
      */
     fun relaunch(app: Application) {
+        synchronized(this) {
+            if (relaunchState == RELAUNCH_FIRED) return
+            relaunchState = RELAUNCH_FIRED
+            pendingRelaunch?.let { mainHandler.removeCallbacks(it) }
+            pendingRelaunch = null
+        }
+        startRelaunch(app)
+    }
+
+    private fun startRelaunch(context: Context) {
+        val ctx = context.applicationContext
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post { startRelaunch(ctx) }
+            return
+        }
         try {
-            val ctx = app.applicationContext
             val intent = Intent(ctx, RelaunchActivity::class.java)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS)
                 .putExtra(RelaunchActivity.EXTRA_MAIN_PID, android.os.Process.myPid())
@@ -136,15 +246,45 @@ object PatchHost {
             return null
         }
         return try {
-            ZipFile(file).use { zip ->
-                val entry = zip.getEntry("assets/$MIXIN_ASSET") ?: return null
-                zip.getInputStream(entry).use { it.readBytes() }
+            // 兼容旧版插件：如果还有 assets/mixin.dex，优先使用它。
+            val legacy = ZipFile(file).use { zip ->
+                val entry = zip.getEntry("assets/$LEGACY_MIXIN_ASSET")
+                if (entry == null) {
+                    null
+                } else {
+                    zip.getInputStream(entry).use { it.readBytes() }
+                }
+            }
+            if (legacy != null) {
+                Log.i(TAG, "使用旧版 assets/$LEGACY_MIXIN_ASSET: $apkPath")
+                legacy
+            } else {
+                // 新版：mixin 类直接编在插件 classes*.dex 里，提取 @Mixin 类重新打成补丁 dex。
+                // 目标是其他插件类的 mixin 留给补丁管理插件做跨插件补丁，不登记成宿主补丁。
+                MixinDexExtractor.extract(file, null, pluginOwnedClasses())
             }
         } catch (t: Throwable) {
             Log.w(TAG, "读取插件 mixin 失败: $apkPath", t)
             null
         }
     }
+
+    /**
+     * 所有属于插件的类名。用来区分「打宿主的 mixin」和「打另一个插件的 mixin」：
+     * 目标类只要在某个插件 APK 里，就不是宿主补丁的职责范围。
+     */
+    private fun pluginOwnedClasses(): Set<String> =
+        try {
+            val plugins = PluginManager.getAllInstallPlugins()
+            val apks = LinkedHashMap<String, File>()
+            for (plugin in plugins) {
+                apks[plugin.id] = File(plugin.path)
+            }
+            PluginMixinIndex.scan(apks).pluginClasses()
+        } catch (t: Throwable) {
+            Log.w(TAG, "读取插件类索引失败，暂不做宿主/插件目标区分", t)
+            emptySet()
+        }
 
     private fun readOrResetManifest(file: File, hostId: String): JSONObject {
         if (file.isFile) {

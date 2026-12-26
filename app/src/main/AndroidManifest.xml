@@ -30,12 +30,12 @@
             android:name="com.yg.comboreader.patch.HOST_ID"
             android:value="${hostPatchId}" />
 
-        <!-- 应用自重启用的透明 Activity，跑在独立进程，避免 AlarmManager 在进程死后被 BAL 拦 -->
+        <!-- 应用自重启界面，跑在独立进程，避免 AlarmManager 在进程死后被 BAL 拦 -->
         <activity
             android:name="com.yg.comboreader.patch.api.RelaunchActivity"
             android:process=":relaunch"
             android:exported="false"
-            android:theme="@android:style/Theme.Translucent.NoTitleBar"
+            android:theme="@style/Theme.ComboReader.Relaunch"
             android:launchMode="singleInstance"
             android:excludeFromRecents="true" />
     </application>
