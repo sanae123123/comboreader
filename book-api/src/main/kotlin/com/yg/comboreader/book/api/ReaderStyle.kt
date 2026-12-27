@@ -25,4 +25,12 @@ data class ReaderStyle(
     val endBlankVh: Int = 75,
     /** 正文开始前的留白，单位 vh：往上滚进这段、到文档顶端就自动回上一话 */
     val topBlankVh: Int = 75,
+    /** 给括号、引号、常见标点和数字上色 */
+    val textColoring: Boolean = false,
+    /** 着色色值，`#RRGGBB` */
+    val textColoringColor: String = "",
+    /** 给引号、括号等括起来的文字上色 */
+    val textQuoteColoring: Boolean = false,
+    /** 引号 / 括号内文字的颜色，`#RRGGBB` */
+    val textQuoteColoringColor: String = "",
 )

@@ -133,6 +133,14 @@ object BookServer {
             append("&ti=").append(if (style.textIndent) 1 else 0)
             append("&eb=").append(style.endBlankVh)
             append("&tb=").append(style.topBlankVh)
+            append("&ink=").append(if (style.textColoring) 1 else 0)
+            if (style.textColoring) {
+                append("&ic=").append(style.textColoringColor.trimStart('#'))
+            }
+            append("&qk=").append(if (style.textQuoteColoring) 1 else 0)
+            if (style.textQuoteColoring) {
+                append("&qc=").append(style.textQuoteColoringColor.trimStart('#'))
+            }
             if (landAtBottom) append("&lb=1")
             if (startFraction >= 0f) append("&pos=").append(startFraction)
             append("&v=").append(System.currentTimeMillis())
@@ -302,6 +310,16 @@ object BookServer {
             textIndent = param(session, "ti") != "0",
             endBlankVh = param(session, "eb")?.toIntOrNull()?.coerceIn(0, 200) ?: 70,
             topBlankVh = param(session, "tb")?.toIntOrNull()?.coerceIn(0, 200) ?: 75,
+            textColoring = param(session, "ink") == "1",
+            textColoringColor = param(session, "ic")
+                ?.takeIf { it.matches(Regex("[0-9a-fA-F]{6}")) }
+                ?.let { "#$it" }
+                .orEmpty(),
+            textQuoteColoring = param(session, "qk") == "1",
+            textQuoteColoringColor = param(session, "qc")
+                ?.takeIf { it.matches(Regex("[0-9a-fA-F]{6}")) }
+                ?.let { "#$it" }
+                .orEmpty(),
         )
 
         private fun resourceResponse(book: Book, rawPath: String?): Response {

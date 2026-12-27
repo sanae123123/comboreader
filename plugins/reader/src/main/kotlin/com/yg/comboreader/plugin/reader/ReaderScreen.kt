@@ -144,6 +144,12 @@ internal fun ReaderScreen(book: Book, onExit: () -> Unit, initialChapter: Int? =
     val readingForeground = remember(settings.foreground, colors.onBackground) {
         readerColorOrNull(settings.foreground) ?: colors.onBackground
     }
+    val textColoringColor = remember(settings.textColoring, readingBackground) {
+        if (settings.textColoring) readerTextColoringColor(readingBackground) else ""
+    }
+    val textQuoteColoringColor = remember(settings.textQuoteColoring, readingBackground) {
+        if (settings.textQuoteColoring) readerQuoteColoringColor(readingBackground) else ""
+    }
     val style = remember(settings, readingBackground, readingForeground) {
         ReaderStyle(
             fontSizeSp = settings.fontSizeSp,
@@ -156,6 +162,10 @@ internal fun ReaderScreen(book: Book, onExit: () -> Unit, initialChapter: Int? =
             // 上下留白按屏幕百分比给：滚完这段到边界就自动翻话
             endBlankVh = 75,
             topBlankVh = 75,
+            textColoring = settings.textColoring,
+            textColoringColor = textColoringColor,
+            textQuoteColoring = settings.textQuoteColoring,
+            textQuoteColoringColor = textQuoteColoringColor,
         )
     }
 
@@ -1176,6 +1186,10 @@ private class BookWebView(context: Context) : WebView(context) {
             .put("color", style.foreground)
             .put("textIndent", style.textIndent)
             .put("paddingH", style.horizontalPadding)
+            .put("textColoring", style.textColoring)
+            .put("textColoringColor", style.textColoringColor)
+            .put("textQuoteColoring", style.textQuoteColoring)
+            .put("textQuoteColoringColor", style.textQuoteColoringColor)
         evaluateJavascript(
             "window.__ygApplyStyle && window.__ygApplyStyle($payload, ${if (live) "true" else "false"});",
             null,
@@ -1267,6 +1281,18 @@ private fun readerColorOrNull(hex: String): Color? =
     }
 
 private fun Color.toHexString(): String = String.format("#%06X", 0xFFFFFF and toArgb())
+
+/** 标点 / 数字着色用强调色：浅底取赭橙、深底取暖金，保证在阅读底色上看得清。 */
+private fun readerTextColoringColor(background: Color): String {
+    val luminance = 0.299f * background.red + 0.587f * background.green + 0.114f * background.blue
+    return if (luminance < 0.48f) "#E3A75E" else "#B4551E"
+}
+
+/** 引号 / 括号内文字的强调色：浅底青蓝、深底浅青，跟标点色错开。 */
+private fun readerQuoteColoringColor(background: Color): String {
+    val luminance = 0.299f * background.red + 0.587f * background.green + 0.114f * background.blue
+    return if (luminance < 0.48f) "#8FC7C0" else "#2F6B7A"
+}
 
 private tailrec fun Context.findActivity(): Activity? = when (this) {
     is Activity -> this

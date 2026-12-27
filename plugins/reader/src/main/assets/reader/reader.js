@@ -170,6 +170,186 @@
   }
   window.__ygDiag = diag;
 
+  // ---- 文字着色：标点 / 数字，以及引号、括号括起来的整段文字 ----
+  // 只在阅读页脚本里改 DOM，不动 Kotlin 侧解析出的正文 HTML。DOM 操作走 jQuery：
+  // 标点 / 数字包进 .yg-ink，引号括号内的整段文字包进 .yg-quote，颜色由
+  // #yg-live-style 里的 !important 规则盖过原书样式。
+  var COLOR_ONE = /[0-9０-９「」『』【】〖〗〘〙〚〛（）()［］\[\]｛｝{}〈〉《》<>“”‘’＂＇"'，。！？；：、,.!?;:…‥·～~—–―％%‰・•]/;
+  var COLOR_ALL = new RegExp(COLOR_ONE.source, 'g');
+  var COLOR_SKIP = {
+    SCRIPT: 1, STYLE: 1, NOSCRIPT: 1, TEXTAREA: 1, TITLE: 1,
+    SVG: 1, MATH: 1, RT: 1, RP: 1
+  };
+  // 成对出现的引号 / 括号；直双引号自己跟自己配对
+  var QUOTE_OPEN = {
+    '“': '”', '‘': '’', '「': '」', '『': '』',
+    '（': '）', '(': ')', '【': '】', '[': ']', '［': '］',
+    '《': '》', '〈': '〉', '〔': '〕', '{': '}', '｛': '｝',
+    '"': '"'
+  };
+  var QUOTE_CLOSE = {};
+  for (var quoteOpenChar in QUOTE_OPEN) {
+    if (QUOTE_OPEN.hasOwnProperty(quoteOpenChar)) {
+      QUOTE_CLOSE[QUOTE_OPEN[quoteOpenChar]] = quoteOpenChar;
+    }
+  }
+  var textDecorationKey = null;
+
+  function isHexColor(value) {
+    return typeof value === 'string' && /^#[0-9a-fA-F]{6}$/.test(value);
+  }
+
+  // 设置里的强调色缺省时按底色亮度兜底：浅底赭橙、深底暖金
+  function autoInkColor(background) {
+    if (!isHexColor(background)) return '#B4551E';
+    var n = parseInt(background.slice(1), 16);
+    var r = (n >> 16) & 255, g = (n >> 8) & 255, b = n & 255;
+    var luminance = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+    return luminance < 0.48 ? '#E3A75E' : '#B4551E';
+  }
+
+  // 引号 / 括号内文字色：浅底青蓝、深底浅青，跟标点色错开
+  function autoQuoteColor(background) {
+    if (!isHexColor(background)) return '#2F6B7A';
+    var n = parseInt(background.slice(1), 16);
+    var r = (n >> 16) & 255, g = (n >> 8) & 255, b = n & 255;
+    var luminance = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+    return luminance < 0.48 ? '#8FC7C0' : '#2F6B7A';
+  }
+
+  // 这些元素里的字不参与着色：脚本 / 样式、图片里的文字、注音，以及已包过的 span
+  function skippedByDecorations(element) {
+    var tag = element.tagName ? element.tagName.toUpperCase() : '';
+    if (COLOR_SKIP[tag]) return true;
+    return $(element).hasClass('yg-ink') || $(element).hasClass('yg-quote');
+  }
+
+  // 按文档顺序取 #yg-text 里的文本节点；已有着色 span 的整棵子树跳过
+  function collectTextNodes() {
+    var nodes = [];
+    (function visit(element) {
+      $(element).contents().each(function () {
+        if (this.nodeType === 3) {
+          if (this.nodeValue) nodes.push(this);
+        } else if (this.nodeType === 1 && !skippedByDecorations(this)) {
+          visit(this);
+        }
+      });
+    })(textBox);
+    return nodes;
+  }
+
+  // 把文本节点里的 [from, to) 片段换成 span，文字内容原样保留
+  function wrapTextParts(textNode, parts, className) {
+    if (!parts.length) return;
+    var value = textNode.nodeValue || '';
+    var pieces = [];
+    var cursor = 0;
+    for (var i = 0; i < parts.length; i++) {
+      var from = parts[i].from;
+      var to = parts[i].to;
+      if (from > cursor) pieces.push(document.createTextNode(value.slice(cursor, from)));
+      pieces.push($('<span>').addClass(className).text(value.slice(from, to))[0]);
+      cursor = to;
+    }
+    if (cursor < value.length) pieces.push(document.createTextNode(value.slice(cursor)));
+    $(textNode).replaceWith(pieces);
+  }
+
+  function wrapPunctuationColoring() {
+    var nodes = collectTextNodes();
+    for (var i = 0; i < nodes.length; i++) {
+      var node = nodes[i];
+      var value = node.nodeValue || '';
+      if (!COLOR_ONE.test(value)) continue;
+      var parts = [];
+      var match;
+      COLOR_ALL.lastIndex = 0;
+      while ((match = COLOR_ALL.exec(value))) {
+        parts.push({ from: match.index, to: match.index + match[0].length });
+      }
+      wrapTextParts(node, parts, 'yg-ink');
+    }
+  }
+
+  // 只给最外层成对引号 / 括号里的内容上色；嵌套的引号跟着外层一起着色
+  function wrapQuoteContent() {
+    var nodes = collectTextNodes();
+    if (!nodes.length) return;
+    var stack = [];
+    var ranges = [];
+    var pos = 0;
+    for (var ni = 0; ni < nodes.length; ni++) {
+      var value = nodes[ni].nodeValue || '';
+      for (var ci = 0; ci < value.length; ci++) {
+        var ch = value.charAt(ci);
+        var canOpen = QUOTE_OPEN.hasOwnProperty(ch);
+        var canClose = QUOTE_CLOSE.hasOwnProperty(ch);
+        if (canClose) {
+          var expectedOpen = QUOTE_CLOSE[ch];
+          var at = -1;
+          for (var si = stack.length - 1; si >= 0; si--) {
+            if (stack[si].open === expectedOpen) {
+              at = si;
+              break;
+            }
+          }
+          if (at >= 0) {
+            if (at === 0) ranges.push({ from: stack[0].start, to: pos });
+            stack.length = at;
+            pos++;
+            continue;
+          }
+        }
+        if (canOpen) stack.push({ open: ch, start: pos + 1 });
+        pos++;
+      }
+    }
+    if (!ranges.length) return;
+
+    var offset = 0;
+    var ri = 0;
+    for (var ti = 0; ti < nodes.length; ti++) {
+      var textNode = nodes[ti];
+      var text = textNode.nodeValue || '';
+      var nodeStart = offset;
+      var nodeEnd = offset + text.length;
+      offset = nodeEnd;
+      while (ri < ranges.length && ranges[ri].to <= nodeStart) ri++;
+      var local = [];
+      for (var r = ri; r < ranges.length && ranges[r].from < nodeEnd; r++) {
+        var from = Math.max(ranges[r].from, nodeStart) - nodeStart;
+        var to = Math.min(ranges[r].to, nodeEnd) - nodeStart;
+        if (to > from) local.push({ from: from, to: to });
+      }
+      if (local.length) wrapTextParts(textNode, local, 'yg-quote');
+      while (ri < ranges.length && ranges[ri].to <= nodeEnd) ri++;
+    }
+    ttsMapCache = null;
+  }
+
+  function unwrapTextDecorations() {
+    if (!textBox) return;
+    $(textBox).find('span.yg-quote, span.yg-ink').each(function () {
+      if (this.parentNode) {
+        $(this).replaceWith(document.createTextNode(this.textContent || ''));
+      }
+    });
+    $(textBox).get(0).normalize();
+    ttsMapCache = null;
+  }
+
+  // 两种着色都从干净正文重新包，避免打开 / 关闭开关后残留旧 span
+  function applyTextDecorations(punctuation, quote) {
+    var key = (punctuation ? '1' : '0') + (quote ? '1' : '0');
+    if (key === textDecorationKey) return;
+    unwrapTextDecorations();
+    if (quote) wrapQuoteContent();
+    if (punctuation) wrapPunctuationColoring();
+    textDecorationKey = key;
+    ttsMapCache = null;
+  }
+
   // 阅读设置实时生效：不重载正文，只把新样式盖上去；滚动位置按比例保留
   function applyStyle(s, live) {
     if (!s) return;
@@ -194,11 +374,9 @@
       root.style.setProperty('--yg-text-indent', s.textIndent ? '2em' : '0');
 
       // 原书 CSS 可能直接给 body / p 定死字号、颜色；用 !important 压过它
-      var st = document.getElementById('yg-live-style');
-      if (!st) {
-        st = document.createElement('style');
-        st.id = 'yg-live-style';
-        (document.head || root).appendChild(st);
+      var $liveStyle = $('#yg-live-style');
+      if (!$liveStyle.length) {
+        $liveStyle = $('<style id="yg-live-style"></style>').appendTo(document.head || root);
       }
       var css = '';
       if (s.backgroundColor) css += 'html,body{background:' + s.backgroundColor + ' !important;}';
@@ -214,8 +392,23 @@
       if (s.color) {
         css += 'html body #yg-text, html body #yg-text *{color:' + s.color + ' !important;}';
       }
+      var punctuationColoring = !!s.textColoring;
+      if (punctuationColoring) {
+        var inkColor = isHexColor(s.textColoringColor)
+          ? s.textColoringColor
+          : autoInkColor(s.backgroundColor);
+        css += 'html body #yg-text .yg-ink{color:' + inkColor + ' !important;}';
+      }
+      var quoteColoring = !!s.textQuoteColoring;
+      if (quoteColoring) {
+        var quoteColor = isHexColor(s.textQuoteColoringColor)
+          ? s.textQuoteColoringColor
+          : autoQuoteColor(s.backgroundColor);
+        css += 'html body #yg-text .yg-quote{color:' + quoteColor + ' !important;}';
+      }
       css += 'html body p{text-indent:' + (s.textIndent ? '2em' : '0') + ' !important;}';
-      st.textContent = css;
+      $liveStyle.text(css);
+      applyTextDecorations(punctuationColoring, quoteColoring);
 
       sizeBlanks();
       if (live) {
@@ -600,13 +793,16 @@
     // 原书样式排在 reader.css 之后，和旧的整页 HTML 保持同样的层叠顺序
     var cssList = data.css || [];
     for (var i = 0; i < cssList.length; i++) {
-      var styleEl = document.createElement('style');
-      styleEl.className = 'yg-book-style';
-      styleEl.textContent = cssList[i] || '';
-      document.head.appendChild(styleEl);
+      $('<style></style>')
+        .addClass('yg-book-style')
+        .text(cssList[i] || '')
+        .appendTo(document.head);
     }
 
-    textBox.innerHTML = data.html || '';
+    $(textBox).html(data.html || '');
+    // 正文整块换过了：上一轮的着色 / 朗读定位缓存都作废
+    textDecorationKey = null;
+    ttsMapCache = null;
 
     applyStyle(data.style, false);
     sizeBlanks();

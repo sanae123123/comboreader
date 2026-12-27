@@ -6,7 +6,7 @@ import java.util.zip.ZipFile
 /**
  * 阅读页的静态文件跟着阅读器插件走。
  *
- * `index.html` / `reader.css` / `reader.js` 编在插件 APK 的 `assets/reader/` 里；
+ * `index.html` / `reader.css` / `reader.js` / `jquery-3.7.1.min.js` 编在插件 APK 的 `assets/reader/` 里；
  * 宿主只提供 HTTP 路由，不占这份资源。插件 onLoad 时把读取器注册给 [BookServer]，
  * 卸载时注销；文件内容按文件名缓存一次，避免每翻一页都重读 zip。
  */

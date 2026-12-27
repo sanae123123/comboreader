@@ -59,6 +59,8 @@ internal object SettingsSyncStore {
             .put("background", validHex(displayPrefs.getString("background", "")))
             .put("foreground", validHex(displayPrefs.getString("foreground", "")))
             .put("volume_key_paging", displayPrefs.getBoolean("volume_key_paging", false))
+            .put("text_coloring", displayPrefs.getBoolean("text_coloring", false))
+            .put("text_quote_coloring", displayPrefs.getBoolean("text_quote_coloring", false))
 
         val ttsPrefs = pref(context, PREFS_TTS)
         val tts = JSONObject()
@@ -95,6 +97,8 @@ internal object SettingsSyncStore {
                 .putString("background", validHex(display.optString("background", "")))
                 .putString("foreground", validHex(display.optString("foreground", "")))
                 .putBoolean("volume_key_paging", display.optBoolean("volume_key_paging", false))
+                .putBoolean("text_coloring", display.optBoolean("text_coloring", false))
+                .putBoolean("text_quote_coloring", display.optBoolean("text_quote_coloring", false))
                 .apply()
         }
         settings.optJSONObject("tts")?.let { tts ->

@@ -9,8 +9,8 @@ plugins {
 }
 
 // 补丁清单按「版本名#版本号」绑定宿主；改版本时这里和清单要一起走。
-val appVersionName = "0.1.0"
-val appVersionCode = 1
+val appVersionName = "0.2.0"
+val appVersionCode = 2
 
 android {
     namespace = "com.yg.comboreader"

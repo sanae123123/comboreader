@@ -83,7 +83,7 @@
 
 ## 阅读管线
 
-Kotlin 通过 `BookFormatRegistry` 找到对应格式的解析器插件（内置 `format-parser` 同时负责 epub / txt）。阅读页的静态外壳放在阅读器插件自己的 `plugins/reader/src/main/assets/reader/`（`index.html` / `reader.css` / `reader.js`），随插件 APK 一起打包；阅读器 `onLoad` 时把读取器注册给宿主的 `BookServer`（`BookServer.registerPageAssets`），宿主只提供 HTTP 路由（只监听 `127.0.0.1`、随机端口），不占这份资源：
+Kotlin 通过 `BookFormatRegistry` 找到对应格式的解析器插件（内置 `format-parser` 同时负责 epub / txt）。阅读页的静态外壳放在阅读器插件自己的 `plugins/reader/src/main/assets/reader/`（`index.html` / `reader.css` / `reader.js` / `jquery-3.7.1.min.js`），随插件 APK 一起打包；阅读器 `onLoad` 时把读取器注册给宿主的 `BookServer`（`BookServer.registerPageAssets`），宿主只提供 HTTP 路由（只监听 `127.0.0.1`、随机端口），不占这份资源：
 
 - `/reader/*`：阅读页的静态 HTML / CSS / JS
 - `/book/{id}/chapter/{index}?设置参数`：返回静态 HTML 外壳，设置和落点在查询串里
@@ -102,7 +102,7 @@ Kotlin 通过 `BookFormatRegistry` 找到对应格式的解析器插件（内置
 - 媒体播放：朗读引擎放到进程共享的 `ReaderTtsHub`，朗读时由阅读器插件的前台服务 `ReaderPlaybackService`（宿主 `HostPluginService` 代理）挂上 `MediaSession` 和媒体通知，通知栏 / 锁屏 / 系统媒体控制里显示书名与当前话，可播放 / 暂停 / 停止，耳机与蓝牙媒体键走 `MediaSession.Callback`；同时申请音频焦点。离开阅读页继续播放，换书或换话才停止。
 
 - 阅读页全屏：进入阅读页隐藏状态栏和导航栏，边缘滑动只临时唤出，退出阅读页恢复；正文铺满屏幕，只避开刘海 / 挖孔（`WindowInsets.displayCutout`）。
-- 阅读设置全局保存：主题（跟随应用 / 预设 / 自定义底色与文字色）、字号、行距、页边距、首行缩进、字体、音量键翻页（默认关；打开后音量上键上一页、音量下键下一页，面板开着时音量键照常调音量）。改字号或主题时通过页面脚本原地更新 CSS，不重载章节，位置按比例保留。
+- 阅读设置全局保存：主题（跟随应用 / 预设 / 自定义底色与文字色）、字号、行距、页边距、首行缩进、字体、音量键翻页（默认关；打开后音量上键上一页、音量下键下一页，面板开着时音量键照常调音量）、标点与数字着色（默认关；打开后阅读页脚本给括号、引号、常见标点和数字套强调色，颜色随阅读底色自动取）、引号与括号内文字着色（默认关；打开后给引号、括号、书名号等括起来的整段文字上色，颜色随阅读底色自动取）。改字号或主题时通过页面脚本原地更新 CSS，不重载章节，位置按比例保留。
 - 书签记录「话号 + 话内比例」，存在 `SharedPreferences`，从列表点回跳到原位置。
 - 全文搜索逐章取纯文本，结果按章分组并带命中片段；点结果后用 DOM 文本节点定位到命中位置。
 - 目录 / 书签 / 搜索点中某一话时，当前话直接滚动，别的章节加载到指定落点。
@@ -123,7 +123,7 @@ Kotlin 通过 `BookFormatRegistry` 找到对应格式的解析器插件（内置
 - 同步进度通知：同步期间由 `SyncService` 前台服务（宿主 `HostPluginService` 代理，类型 `dataSync`）在通知栏显示当前步骤和当前文件上传百分比，切到后台 / 锁屏时进程不会因为失去前台而被冻结；同步结束后进度通知换成「同步完成 / 同步失败」的结果通知，点开回到 App。Android 13+ 需要通知权限，面板里点「立即同步」时会先请求授权，面板上也会给出「开启通知」的入口。
 - 传输：WebDAV 复用宿主经 ComboLite → Coil 带进来的 OkHttp 4.12.0（MKCOL / GET / PUT / DELETE，写清单带 ETag 条件请求）；FTP 用宿主带的 Apache Commons Net 3.8.0（明文 FTP、二进制传输，建目录后切到远程目录根；连接后自动探测数据连接方式，依次试 EPSV / PASV，两个被动命令都不支持时退回主动模式，域名有 IPv4 时优先 IPv4；上传按远端 `SIZE` 断点续传，失败会断开重连并重试，清单写入失败也会重连重试，避免一次传输中断后控制连接错位、后续命令收到 `500 Unknown command`）；SFTP 用宿主带的 JSch 2.28.10（密码登录，sftp 通道）。这两个库加在宿主 `app` 的 `implementation` 里，插件只 `compileOnly` 引用。
 - SFTP 首次连接用 TOFU：按主机 SHA-256 记住主机密钥（`combo_sync_hostkeys` 偏好），以后对不上就报错，面板里可以「清空已信任的 SFTP 主机密钥」；FTP / SFTP 没有条件写，并发同步时是后写覆盖（WebDAV 有 ETag 会重试合并）。
-- 阅读设置与朗读断点：同步目录根上的 `settings.json` 保存阅读显示（字号 / 行距 / 字体 / 边距 / 主题色 / 音量键翻页）、朗读语速音调和引擎 / 音色，以及每本书的朗读断点（按书内容 sha256 索引）。阅读设置以最后一次修改时间（`combo_reader_settings_meta`）为准，新的覆盖旧的；朗读断点每本按自己的 `updatedAt` 合并。合并结果写回本机，再覆盖到所有能读到设置文件的目标；阅读页和朗读引擎监听本机偏好，远端的显示 / 朗读设置合入后不需要重启就会生效。TTS API Key 和各同步目标的账号密码仍只存本机，不进这个文件。`settings.json` 是整体覆盖写，不走断点续传。
+- 阅读设置与朗读断点：同步目录根上的 `settings.json` 保存阅读显示（字号 / 行距 / 字体 / 边距 / 主题色 / 音量键翻页 / 标点与引号内文字着色）、朗读语速音调和引擎 / 音色，以及每本书的朗读断点（按书内容 sha256 索引）。阅读设置以最后一次修改时间（`combo_reader_settings_meta`）为准，新的覆盖旧的；朗读断点每本按自己的 `updatedAt` 合并。合并结果写回本机，再覆盖到所有能读到设置文件的目标；阅读页和朗读引擎监听本机偏好，远端的显示 / 朗读设置合入后不需要重启就会生效。TTS API Key 和各同步目标的账号密码仍只存本机，不进这个文件。`settings.json` 是整体覆盖写，不走断点续传。
 - 远端目录结构：`shelf.json`（书清单 + 删除墓碑）、`settings.json`（阅读设置 + 朗读断点）、`books/<sha256>.<ext>`（书文件）、`covers/<sha256>.img`（封面）。三种后端共用这套目录结构。
 - 书的身份是书文件内容的 sha256，两台设备各自导入同一个文件也能对上；加书、删书、阅读进度、收藏、最后打开时间都会同步。删书时写墓碑（`deleted`），另一台设备同步时删掉本地书并清理远端文件；之后重新导入同一本（`addedAt` 晚于墓碑）会撤掉墓碑再重新上传。
 - 进度按「上次同步快照」做三方合并：只一边改了就用那一边，两边都改时 `lastOpenedAt` 新的胜；收藏首次同步取并集，之后只一边改了用那一边，两边都改本地优先。`BookLibrary` 为此新增了 `adoptSynced`（把下载的文件收进书库）和 `applySynced`（写回合并后的进度 / 收藏，不刷新 `lastOpenedAt`）。

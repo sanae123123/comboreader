@@ -15,6 +15,10 @@ internal data class ReaderDisplaySettings(
     val background: String = "",
     val foreground: String = "",
     val volumeKeyPaging: Boolean = false,
+    /** 给括号、引号、常见标点和数字上色；颜色随阅读底色自动取 */
+    val textColoring: Boolean = false,
+    /** 给引号、括号等括起来的文字上色 */
+    val textQuoteColoring: Boolean = false,
 ) {
     companion object {
         val DEFAULT = ReaderDisplaySettings()
@@ -31,6 +35,8 @@ internal object ReaderSettingsStore {
     private const val KEY_BACKGROUND = "background"
     private const val KEY_FOREGROUND = "foreground"
     private const val KEY_VOLUME_PAGING = "volume_key_paging"
+    private const val KEY_TEXT_COLORING = "text_coloring"
+    private const val KEY_TEXT_QUOTE_COLORING = "text_quote_coloring"
 
     val FONT_FAMILIES = listOf(
         "sans-serif" to "默认",
@@ -52,6 +58,8 @@ internal object ReaderSettingsStore {
             background = validHex(prefs.getString(KEY_BACKGROUND, "")),
             foreground = validHex(prefs.getString(KEY_FOREGROUND, "")),
             volumeKeyPaging = prefs.getBoolean(KEY_VOLUME_PAGING, false),
+            textColoring = prefs.getBoolean(KEY_TEXT_COLORING, false),
+            textQuoteColoring = prefs.getBoolean(KEY_TEXT_QUOTE_COLORING, false),
         )
     }
 
@@ -66,6 +74,8 @@ internal object ReaderSettingsStore {
             .putString(KEY_BACKGROUND, validHex(settings.background))
             .putString(KEY_FOREGROUND, validHex(settings.foreground))
             .putBoolean(KEY_VOLUME_PAGING, settings.volumeKeyPaging)
+            .putBoolean(KEY_TEXT_COLORING, settings.textColoring)
+            .putBoolean(KEY_TEXT_QUOTE_COLORING, settings.textQuoteColoring)
             .apply()
         ReaderSettingsMeta.touch(context)
     }

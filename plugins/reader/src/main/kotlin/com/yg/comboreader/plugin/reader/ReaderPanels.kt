@@ -1271,6 +1271,42 @@ private fun SettingsPanel(
             )
         }
 
+        item(key = "ink-title") { SettingsSectionTitle("文字着色") }
+        item(key = "text-coloring") {
+            ToggleRow(
+                title = "标点与数字着色",
+                checked = settings.textColoring,
+                onChange = { onSettingsChange(settings.copy(textColoring = it)) },
+            )
+        }
+        if (settings.textColoring) {
+            item(key = "text-coloring-hint") {
+                Text(
+                    text = "给括号、引号、常见标点和数字上色，颜色会随阅读底色自动调整。",
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
+                )
+            }
+        }
+        item(key = "text-quote-coloring") {
+            ToggleRow(
+                title = "引号与括号内文字",
+                checked = settings.textQuoteColoring,
+                onChange = { onSettingsChange(settings.copy(textQuoteColoring = it)) },
+            )
+        }
+        if (settings.textQuoteColoring) {
+            item(key = "text-quote-coloring-hint") {
+                Text(
+                    text = "给引号、括号、书名号等括起来的整段文字上色，里面的标点和数字也一起着色。",
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
+                )
+            }
+        }
+
         item(key = "font-title") { SettingsSectionTitle("字体") }
         item(key = "font-family") {
             Row(
