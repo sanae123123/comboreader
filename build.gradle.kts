@@ -16,6 +16,7 @@ aar2apk {
         module(":plugins:format-parser")
         module(":plugins:reader")
         module(":plugins:debug")
+        module(":plugins:sync")
     }
 
     signing {

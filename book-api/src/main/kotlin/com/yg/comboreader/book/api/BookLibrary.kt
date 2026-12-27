@@ -98,6 +98,94 @@ object BookLibrary {
         }
     }
 
+    /**
+     * 同步插件用：把远端拿到的书收进本地书库。
+     *
+     * [source] 会复制进私有 books 目录；[book] 里的 filePath / coverPath 会被忽略，
+     * 用本地路径重新落盘。[book.id] 还没被占用就沿用，否则重新生成一个，避免和本地已有的书撞 id。
+     * 封面可选：[coverBytes] 不为空时写到本地的 covers 目录。
+     */
+    suspend fun adoptSynced(
+        context: Context,
+        book: Book,
+        source: File,
+        coverBytes: ByteArray? = null,
+    ): Result<Book> = withContext(Dispatchers.IO) {
+        runCatching {
+            val app = context.applicationContext
+            ensureLoaded(app)
+            if (!source.isFile) error("同步文件不存在")
+            val ext = book.format.trim().lowercase()
+                .takeIf { it.matches(Regex("[a-z0-9]+")) } ?: "txt"
+            synchronized(lock) {
+                val localId = book.id.takeIf { id ->
+                    id.isNotBlank() && _books.value.none { it.id == id }
+                } ?: UUID.randomUUID().toString().replace("-", "").take(12)
+                val target = File(File(app.filesDir, DIR_BOOKS).apply { mkdirs() }, "$localId.$ext")
+                source.copyTo(target, overwrite = true)
+
+                var coverPath: String? = null
+                if (coverBytes != null && coverBytes.isNotEmpty()) {
+                    val cover = File(File(app.filesDir, DIR_COVERS).apply { mkdirs() }, "$localId.img")
+                    if (runCatching { cover.writeBytes(coverBytes) }.isSuccess) {
+                        coverPath = cover.absolutePath
+                    }
+                }
+
+                val added = Book(
+                    id = localId,
+                    title = book.title.trim().ifEmpty { "未命名" },
+                    author = book.author,
+                    format = ext,
+                    filePath = target.absolutePath,
+                    coverPath = coverPath,
+                    sizeBytes = target.length(),
+                    addedAt = book.addedAt.takeIf { it > 0L } ?: System.currentTimeMillis(),
+                    progress = book.progress.coerceIn(0f, 1f),
+                    favorite = book.favorite,
+                    lastOpenedAt = book.lastOpenedAt,
+                )
+                _books.value = listOf(added) + _books.value
+                writeIndex(app, _books.value)
+                added
+            }
+        }
+    }
+
+    /**
+     * 同步插件用：把远端合并后的阅读进度 / 收藏写回本地这本书，并沿用合并后的 lastOpenedAt
+     * （updateProgress 会把时间刷成当前，不能直接拿来做跨设备合并）。
+     * 返回是否真的有字段变化。
+     */
+    suspend fun applySynced(
+        context: Context,
+        bookId: String,
+        progress: Float,
+        favorite: Boolean,
+        lastOpenedAt: Long,
+    ): Boolean = withContext(Dispatchers.IO) {
+        val app = context.applicationContext
+        ensureLoaded(app)
+        synchronized(lock) {
+            var changed = false
+            val updated = _books.value.map { book ->
+                if (book.id != bookId) return@map book
+                val next = book.copy(
+                    progress = progress.coerceIn(0f, 1f),
+                    favorite = favorite,
+                    lastOpenedAt = lastOpenedAt,
+                )
+                if (next != book) changed = true
+                next
+            }
+            if (changed) {
+                _books.value = updated
+                writeIndex(app, updated)
+            }
+            changed
+        }
+    }
+
     suspend fun remove(context: Context, bookId: String) = withContext(Dispatchers.IO) {
         val app = context.applicationContext
         ensureLoaded(app)

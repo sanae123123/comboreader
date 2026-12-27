@@ -6,6 +6,8 @@ import java.io.ByteArrayInputStream
 import java.io.File
 import java.net.URLDecoder
 import java.net.URLEncoder
+import org.json.JSONArray
+import org.json.JSONObject
 
 /**
  * 内嵌的阅读页服务。
@@ -16,20 +18,51 @@ import java.net.URLEncoder
  * 这里起一个只监听 `127.0.0.1` 的 HTTP 服务，端口交给系统随机分配（bind 0），
  * WebView 像访问普通网站一样来取：
  *
+ * - `/reader/index.html`、`/reader/reader.css`、`/reader/reader.js`
+ *   阅读页的静态外壳，文件在阅读器插件的 `assets/reader/` 里；插件 onLoad 时把读取器
+ *   注册给这里（[registerPageAssets]），宿主不占这份资源
  * - `/book/{id}/chapter/{index}?fs=17&lh=1.8&bg=..&fg=..`
- *   由 Kotlin 解析 zip 现场拼出来的正文 HTML
+ *   同一份静态 HTML，地址里的查询参数带着阅读设置和落点，脚本自己读
+ * - `/book/{id}/chapter/{index}/data?...`
+ *   这一话的 JSON：正文 HTML 片段、原书样式表、阅读设置、留白、落点和章节位置
  * - `/book/{id}/res?p=<zip 内路径>`
  *   插图 / 字体 / 原书 css 原始字节，边读边给，不占内存
  *
- * 解析、路由、MIME 判断全在 Kotlin 这边，网页只管画。
+ * 解析、路由、MIME 判断在 Kotlin 这边；排版由页面脚本渲染，页面只拿数据和样式。
  */
 object BookServer {
 
     private const val LOOPBACK = "127.0.0.1"
 
+    /** 只接受系统内置的三个通用字体族，别把任意字符串塞进 <style>。 */
+    private val READER_FONT_FAMILIES = setOf("sans-serif", "serif", "monospace")
+
     private var server: ReadingServer? = null
     private var port: Int = 0
     private val books = LinkedHashMap<String, Book>()
+
+    /**
+     * 阅读页静态文件的读取器：文件名（index.html 等）→ 内容，没有这个文件就返回 null。
+     * 由阅读器插件从自己的 APK 里读，插件卸载时注销。
+     */
+    fun interface PageAssets {
+        fun read(name: String): ByteArray?
+    }
+
+    @Volatile
+    private var pageAssets: PageAssets? = null
+
+    /** 插件 onLoad 时注册自己的阅读页静态资源。 */
+    @Synchronized
+    fun registerPageAssets(assets: PageAssets) {
+        pageAssets = assets
+    }
+
+    /** 只注销自己注册的那一份，避免误清掉后来者的资源。 */
+    @Synchronized
+    fun unregisterPageAssets(assets: PageAssets) {
+        if (pageAssets === assets) pageAssets = null
+    }
 
     /** 起服务（幂等），返回当前端口。 */
     @Synchronized
@@ -73,6 +106,8 @@ object BookServer {
             append("&lh=").append(style.lineHeight)
             append("&bg=").append(style.background.trimStart('#'))
             append("&fg=").append(style.foreground.trimStart('#'))
+            append("&ff=").append(enc(style.fontFamily))
+            append("&ph=").append(style.horizontalPadding)
             append("&ti=").append(if (style.textIndent) 1 else 0)
             append("&v=").append(System.currentTimeMillis())
         }
@@ -93,6 +128,8 @@ object BookServer {
             append("&lh=").append(style.lineHeight)
             append("&bg=").append(style.background.trimStart('#'))
             append("&fg=").append(style.foreground.trimStart('#'))
+            append("&ff=").append(enc(style.fontFamily))
+            append("&ph=").append(style.horizontalPadding)
             append("&ti=").append(if (style.textIndent) 1 else 0)
             append("&eb=").append(style.endBlankVh)
             append("&tb=").append(style.topBlankVh)
@@ -126,51 +163,142 @@ object BookServer {
 
         private fun route(session: IHTTPSession, uri: String): Response {
             // /book/{id}/chapter/{index}
+            // /book/{id}/chapter/{index}/data
             // /book/{id}/res?p=..
+            // /reader/index.html 等静态文件
             val parts = uri.trim('/').split('/')
+            if (parts.firstOrNull() == "reader") {
+                return staticResponse(parts.drop(1).joinToString("/"))
+            }
             if (parts.size < 3 || parts[0] != "book") return plain(Response.Status.NOT_FOUND, "not found")
             val bookId = dec(parts[1])
             val book = synchronized(BookServer) { books[bookId] }
                 ?: return plain(Response.Status.NOT_FOUND, "book not registered")
 
             return when (parts[2]) {
-                "chapter" -> chapterResponse(session, book, parts.getOrNull(3)?.toIntOrNull())
+                "chapter" -> {
+                    val index = parts.getOrNull(3)?.toIntOrNull()
+                    if (parts.getOrNull(4) == "data") {
+                        chapterDataResponse(session, book, index)
+                    } else {
+                        chapterPageResponse(book, index)
+                    }
+                }
                 "res" -> resourceResponse(book, session.parameters["p"]?.firstOrNull())
                 else -> plain(Response.Status.NOT_FOUND, "not found")
             }
         }
 
-        private fun chapterResponse(session: IHTTPSession, book: Book, index: Int?): Response {
+        /** 章节地址只交静态外壳；正文由脚本再取 `/data`，页面脚本和样式都在 assets 里。 */
+        private fun chapterPageResponse(book: Book, index: Int?): Response {
+            val file = File(book.filePath)
+            if (!file.exists()) return plain(Response.Status.NOT_FOUND, "book file missing")
+            val chapters = chaptersOf(book, file)
+            if (index == null || chapters.getOrNull(index) == null) {
+                return plain(Response.Status.NOT_FOUND, "chapter missing")
+            }
+            val bytes = pageAsset("index.html") ?: return plain(Response.Status.NOT_FOUND, "reader page missing")
+            return newFixedLengthResponse(
+                Response.Status.OK,
+                "text/html; charset=utf-8",
+                ByteArrayInputStream(bytes),
+                bytes.size.toLong(),
+            ).apply {
+                addHeader("Cache-Control", "no-store")
+            }
+        }
+
+        /** 这一话的数据接口：正文片段、原书 CSS、阅读设置、留白和落点，全是 JSON。 */
+        private fun chapterDataResponse(session: IHTTPSession, book: Book, index: Int?): Response {
             val file = File(book.filePath)
             if (!file.exists()) return plain(Response.Status.NOT_FOUND, "book file missing")
             val chapters = chaptersOf(book, file)
             val chapter = index?.let { chapters.getOrNull(it) }
                 ?: return plain(Response.Status.NOT_FOUND, "chapter missing")
-
-            val html = kotlinx.coroutines.runBlocking {
-                BookContent.chapterHtml(
+            val style = styleOf(session)
+            val content = kotlinx.coroutines.runBlocking {
+                BookContent.chapterContent(
                     context = appContext,
                     book = book,
                     chapter = chapter,
-                    style = styleOf(session),
                     resourceUrl = { path -> resourceUrl(book.id, path) },
-                    anchorBottom = param(session, "lb") == "1",
-                    startFraction = param(session, "pos")?.toFloatOrNull()?.coerceIn(0f, 1f) ?: -1f,
                 )
             }
-            return htmlResponse(html)
-        }
-
-        private fun htmlResponse(html: String) =
-            newFixedLengthResponse(Response.Status.OK, "text/html; charset=utf-8", html).apply {
+            val startFraction = param(session, "pos")?.toFloatOrNull()?.coerceIn(0f, 1f) ?: -1f
+            val payload = JSONObject().apply {
+                put("html", content.html)
+                put("css", JSONArray(content.css))
+                put(
+                    "style",
+                    JSONObject().apply {
+                        put("fontSizePx", style.fontSizeSp)
+                        put("lineHeight", style.lineHeight.toDouble())
+                        put("fontFamily", style.fontFamily)
+                        put("backgroundColor", style.background)
+                        put("color", style.foreground)
+                        put("textIndent", style.textIndent)
+                        put("paddingH", style.horizontalPadding)
+                    },
+                )
+                put("topBlankVh", style.topBlankVh)
+                put("endBlankVh", style.endBlankVh)
+                put("chapterIndex", chapter.index)
+                put("chapterCount", chapters.size)
+                put("anchorBottom", param(session, "lb") == "1")
+                put("startFraction", startFraction.toDouble())
+            }
+            // 用字节流返回：正文里全是中文，别让按字符数算长度的重载把 JSON 截断
+            val bytes = payload.toString().toByteArray(Charsets.UTF_8)
+            return newFixedLengthResponse(
+                Response.Status.OK,
+                "application/json; charset=utf-8",
+                ByteArrayInputStream(bytes),
+                bytes.size.toLong(),
+            ).apply {
                 addHeader("Cache-Control", "no-store")
             }
+        }
+
+        /** 阅读器插件提供的静态文件；只认文件名，不让 `..` 之类的东西溜出去。 */
+        private fun staticResponse(relative: String): Response {
+            if (relative.isEmpty() || relative.contains("..") || relative.count { it == '/' } > 1) {
+                return plain(Response.Status.NOT_FOUND, "not found")
+            }
+            val bytes = pageAsset(relative) ?: return plain(Response.Status.NOT_FOUND, "not found")
+            val mime = when (relative.substringAfterLast('.', "").lowercase()) {
+                "html" -> "text/html; charset=utf-8"
+                "css" -> "text/css; charset=utf-8"
+                "js" -> "application/javascript; charset=utf-8"
+                "svg" -> "image/svg+xml"
+                "png" -> "image/png"
+                "webp" -> "image/webp"
+                "woff" -> "font/woff"
+                "woff2" -> "font/woff2"
+                "ttf" -> "font/ttf"
+                "otf" -> "font/otf"
+                else -> "application/octet-stream"
+            }
+            return newFixedLengthResponse(
+                Response.Status.OK,
+                mime,
+                ByteArrayInputStream(bytes),
+                bytes.size.toLong(),
+            ).apply {
+                // 脚本和样式跟着宿主 APK 走：换了包内容就变，别让 WebView 缓存吃旧文件
+                addHeader("Cache-Control", "no-cache")
+            }
+        }
+
+        /** 静态文件由阅读器插件提供；插件没加载 / 没注册资源时这里就是空。 */
+        private fun pageAsset(name: String): ByteArray? = pageAssets?.read(name)
 
         private fun styleOf(session: IHTTPSession) = ReaderStyle(
             fontSizeSp = param(session, "fs")?.toIntOrNull() ?: 17,
             lineHeight = param(session, "lh")?.toFloatOrNull() ?: 1.8f,
             background = param(session, "bg")?.let { "#$it" } ?: "#FFFBFE",
             foreground = param(session, "fg")?.let { "#$it" } ?: "#1C1B1F",
+            fontFamily = param(session, "ff")?.takeIf { it in READER_FONT_FAMILIES } ?: "sans-serif",
+            horizontalPadding = param(session, "ph")?.toIntOrNull()?.coerceIn(0, 1000) ?: 18,
             textIndent = param(session, "ti") != "0",
             endBlankVh = param(session, "eb")?.toIntOrNull()?.coerceIn(0, 200) ?: 70,
             topBlankVh = param(session, "tb")?.toIntOrNull()?.coerceIn(0, 200) ?: 75,

@@ -105,4 +105,7 @@ dependencies {
     implementation(libs.androidx.lifecycle.runtime)
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.timber)
+    // 书架同步插件使用的 FTP / SFTP 客户端（插件里只 compileOnly 引用）
+    implementation("commons-net:commons-net:3.8.0")
+    implementation("com.github.mwiede:jsch:2.28.10")
 }

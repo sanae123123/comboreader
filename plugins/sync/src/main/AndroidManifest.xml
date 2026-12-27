@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools"
+    package="com.yg.comboreader.plugin.sync"
+    android:versionCode="1"
+    android:versionName="1.0.0">
+
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+
+    <application
+        android:label="书架同步"
+        android:icon="@drawable/plugin_icon"
+        tools:ignore="MissingApplicationIcon">
+
+        <meta-data
+            android:name="plugin.entryClass"
+            android:value="com.yg.comboreader.plugin.sync.PluginEntryClass" />
+
+        <meta-data
+            android:name="plugin.description"
+            android:value="通过 WebDAV / FTP / SFTP 跨设备同步书架：书籍文件、封面、阅读进度、收藏、阅读设置和朗读断点。在设置首页的「书架同步」里配置账号与远程目录。" />
+
+        <meta-data
+            android:name="plugin.provides"
+            android:value="sync" />
+    </application>
+</manifest>

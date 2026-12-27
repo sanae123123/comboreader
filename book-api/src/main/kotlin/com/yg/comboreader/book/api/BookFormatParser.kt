@@ -37,25 +37,34 @@ interface BookFormatParser {
     suspend fun load(context: Context, book: Book, chapter: Chapter): String = ""
 
     /**
-     * 某一章的完整 HTML，直接喂给 WebView。
+     * 某一章的正文数据：可以直接塞进页面 `#yg-text` 的 HTML 片段，加上原书样式表。
      *
-     * @param resourceUrl 图片 / 字体 / 样式等资源转成可访问 URL 的回调；返回 null 时解析器自己内联。
-     * @param anchorBottom true：停在这一章末尾（从下一章翻回来时用）。
-     * @param startFraction 0..1：重进时停在这一章的哪个位置，<0 表示默认落点。
+     * 阅读页的外壳（HTML / CSS / JS）是内嵌 HTTP 服务的静态文件，页面脚本再通过 JSON
+     * 接口来取这里交出来的数据。解析器不再自己拼整页，也不关心 WebView 怎么落点。
+     *
+     * @param resourceUrl 图片 / 字体等资源转成可访问 URL 的回调；返回 null 时解析器自己内联。
      */
-    suspend fun chapterHtml(
+    suspend fun chapterContent(
         context: Context,
         book: Book,
         chapter: Chapter,
-        style: ReaderStyle,
         resourceUrl: ((String) -> String)? = null,
-        anchorBottom: Boolean = false,
-        startFraction: Float = -1f,
-    ): String
+    ): BookChapterContent = BookChapterContent()
 
-    /** 读取 [chapterHtml] 中交给 [resourceUrl] 的资源。 */
+    /** 读取 [chapterContent] 里交给 [resourceUrl] 的资源。 */
     suspend fun resource(context: Context, book: Book, path: String): BookResource? = null
 }
+
+/**
+ * 一话的正文数据。
+ *
+ * @param html 可以直接放进 `#yg-text` 的正文片段（多文件章节已经按顺序拼好）
+ * @param css 原书样式表，保持原顺序；由阅读页脚本插进 `<head>`
+ */
+data class BookChapterContent(
+    val html: String = "",
+    val css: List<String> = emptyList(),
+)
 
 /** 解析器能提供的书籍元信息。 */
 data class BookMetadata(

@@ -127,7 +127,10 @@ private sealed interface SettingsTarget {
  * 设置：一级页只有分类入口，每个分类进各自的二级页，返回键/返回箭头回到分类列表。
  */
 @Composable
-internal fun SettingsTab() {
+internal fun SettingsTab(
+    requestPanelId: String? = null,
+    onRequestHandled: () -> Unit = {},
+) {
     val context = LocalContext.current
     val panels by SettingsPanelRegistry.flow.collectAsState()
     var page by rememberSaveable { mutableStateOf(SettingsPage.Home) }
@@ -170,6 +173,20 @@ internal fun SettingsTab() {
         if (openPanelId != null && panels.none { it.id == openPanelId }) {
             openPanelId = null
         }
+    }
+
+    // 主页的同步按钮发现没配置时，会带着面板 id 切到设置页；面板注册出来后直接打开它，
+    // 然后通知调用方把请求清掉，免得离开再回来又自动弹一次。
+    LaunchedEffect(requestPanelId, panels) {
+        val requested = requestPanelId ?: return@LaunchedEffect
+        if (panels.any { it.id == requested }) {
+            page = SettingsPage.Home
+            openPanelId = requested
+        } else {
+            page = SettingsPage.Home
+            openPanelId = null
+        }
+        onRequestHandled()
     }
 
     Box(

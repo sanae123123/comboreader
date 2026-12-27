@@ -61,6 +61,8 @@ class QwenTpEngine : TtsEngine {
                 return@withContext TtsOutput.Error("文本为空")
             }
 
+            val rate = (1.0 + request.speed / 500.0).coerceIn(0.5, 2.0)
+            val pitch = request.pitch.coerceIn(0.5f, 2.0f)
             val payload = JSONObject()
                 .put("model", MODEL)
                 .put(
@@ -73,7 +75,8 @@ class QwenTpEngine : TtsEngine {
                     "parameters",
                     JSONObject()
                         .put("stream", false)
-                        .put("speech_rate", request.speed.coerceIn(-500, 500)),
+                        .put("rate", rate)
+                        .put("pitch", pitch),
                 )
 
             var conn: HttpURLConnection? = null

@@ -33,6 +33,7 @@ android {
 dependencies {
     compileOnly(libs.combolite.core)
     compileOnly(project(":book-api"))
+    compileOnly(project(":tts-api"))
     compileOnly(project(":ui-api"))
     compileOnly(libs.koin.core)
     compileOnly(libs.compose.runtime)

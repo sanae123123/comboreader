@@ -7,18 +7,19 @@
 | 模块 | 作用 |
 | --- | --- |
 | `:app` | 宿主。**不含任何界面代码**，负责装插件、装配共享类 |
-| `:ui-api` | 共享 UI 契约：`PageScaffold`、`PageTopBar`、`ScreenProvider`、`ReaderProvider` |
+| `:ui-api` | 共享 UI 契约：`PageScaffold`、`PageTopBar`、`ScreenProvider`、`ReaderProvider`、`ShelfSyncProvider` |
 | `:tts-api` | 共享语音契约：`TtsEngine`、`TtsEngineRegistry`、`TtsConfigStore` |
 | `:book-api` | 书库与解析契约：`BookFormatParser` / `BookFormatRegistry`、`BookContent` 门面、`ReaderStyle`、内置 `NanoHTTPD` 服务 |
 | `:patch-api` | 插件 mixin 注册、运行时 mixin 引擎、插件间补丁与宿主自重启接口 |
 | `:capability-api` | 插件能力声明、依赖解析与按序加载 |
 | `:mixin-api` | 插件 mixin 注解（`@Mixin` / `@Inject` / `@Overwrite`） |
 | `:plugins:main-ui` | 主页 / 书架 / 收藏 / 设置四栏 + 书籍详情 |
-| `:plugins:format-parser` | 内置格式解析器：一个插件同时负责 epub 和 txt 的元数据、章节、正文 HTML、资源读取 |
+| `:plugins:format-parser` | 内置格式解析器：一个插件同时负责 epub 和 txt 的元数据、章节、正文片段与样式、资源读取 |
 | `:plugins:reader` | 阅读器：WebView 渲染，分页逻辑在页面脚本里 |
 | `:plugins:system-tts`、`:plugins:qwen-tp` | 语音引擎插件 |
 | `:plugins:patch-manager` | 插件补丁管理：最先加载，支持插件间 mixin 与宿主补丁 |
 | `:plugins:debug` | 调试：运行时动态 mixin 测试插件，默认停用；启用后提供调试面板 |
+| `:plugins:sync` | 书架同步：通过 WebDAV / FTP / SFTP 在设备之间同步书籍文件、封面、阅读进度、收藏、阅读设置和朗读断点；同步时在通知栏显示进度；在设置首页注册「书架同步」面板 |
 
 ## 插件能力与依赖
 
@@ -40,6 +41,7 @@
 - `system-tts`：提供 `tts.engine`、`tts.engine.system`
 - `qwen-tp`：提供 `tts.engine`、`tts.engine.qwen`
 - `debug`（显示名「调试」）：提供 `debug.tools`，`loadPriority=500`，默认停用
+- `sync`（显示名「书架同步」）：提供 `sync`，在设置首页注册「书架同步」面板
 
 宿主在启动、安装或手动启动插件时通过 `PluginCapabilityManager`（`:capability-api`）读取声明、解析依赖，再按「提供者先于消费者」的顺序逐个调用 `PluginManager.launchPlugin`。缺少硬依赖的插件不会加载，原因写入日志并显示在插件管理页；停止唯一提供者前也会检查是否还有已加载的硬依赖方。
 
@@ -81,15 +83,52 @@
 
 ## 阅读管线
 
-Kotlin 通过 `BookFormatRegistry` 找到对应格式的解析器插件（内置 `format-parser` 同时负责 epub / txt），生成一份自包含 HTML（样式内联、图片走 `http://127.0.0.1:端口/book/{id}/res?p=...`），用内置 HTTP 服务以随机端口喂给 WebView —— 网页只管渲染、滚动、缩放，一个字都不解析。
+Kotlin 通过 `BookFormatRegistry` 找到对应格式的解析器插件（内置 `format-parser` 同时负责 epub / txt）。阅读页的静态外壳放在阅读器插件自己的 `plugins/reader/src/main/assets/reader/`（`index.html` / `reader.css` / `reader.js`），随插件 APK 一起打包；阅读器 `onLoad` 时把读取器注册给宿主的 `BookServer`（`BookServer.registerPageAssets`），宿主只提供 HTTP 路由（只监听 `127.0.0.1`、随机端口），不占这份资源：
 
-新增格式只需要写一个实现 `BookFormatParser` 的插件并注册进 `BookFormatRegistry`，`formats` 可以一次声明多个扩展名；书籍导入的元数据、章节列表、正文 HTML 和图片资源都会自动走这个解析器，宿主和阅读器不用改。
+- `/reader/*`：阅读页的静态 HTML / CSS / JS
+- `/book/{id}/chapter/{index}?设置参数`：返回静态 HTML 外壳，设置和落点在查询串里
+- `/book/{id}/chapter/{index}/data?...`：这一话的 JSON —— 正文 HTML 片段、原书样式表、阅读设置、上下留白和落点
+- `/book/{id}/res?p=...`：epub 内的图片 / 字体等原始字节
+
+页面脚本（`reader.js`）启动后自己取 `/data`，把正文渲染进 `#yg-text`、把原书 CSS 插进 `<head>`、按设置写 `#yg-live-style`，再调 `YGBridge.ready()` 通知 Kotlin。页面底部有常驻页脚：左侧电量图标（经 `YGBridge.batteryLevel()` 取当前电量）和时间，右侧当前话号 / 总话数与全书百分比。改页面结构 / 样式 / 脚本只动阅读器插件 assets 里的文件，不用改 Kotlin；解析器只负责交正文片段和样式表，不再拼整页 HTML。
+
+新增格式只需要写一个实现 `BookFormatParser` 的插件并注册进 `BookFormatRegistry`，`formats` 可以一次声明多个扩展名；书籍导入的元数据、章节列表、正文数据（`chapterContent`）和图片资源都会自动走这个解析器，宿主和阅读器不用改。
 
 分页：每章一页，章与章之间不拼接。文本与 HTML 边界各留一段按屏幕百分比计算的空白（`ReaderStyle.topBlankVh` / `endBlankVh`），页面脚本检测到「滚到的是 HTML 的边，而不是文字的边」时通过 `YGBridge.edge(±1)` 通知 Kotlin 换章；往回翻落在该章末尾，往后翻落在第一个有效内容（文字块或插图）的顶部。
+
+阅读页界面：点正文显隐顶栏和底栏。顶栏有退出、加/删书签、全书搜索、阅读设置；底栏有上一话/下一话、话内进度滑杆、目录 / 书签 / 朗读三个图文按钮和全书进度。目录、书签、全文搜索、朗读、阅读设置放在同一个原生 `ModalBottomSheet` 里，按应用自己的 Material 主题绘制。面板对 Material3 1.3.2 的两个已知单击问题做了兜底：`ReaderPanels.kt` 里检测 sheet 动画卡死并重置，`ReaderSheetGuard.kt` 里识别并补回 fling 后 no-op settle 吞掉的第一下点击。
+
+- 朗读：底栏的「朗读」按钮打开朗读面板。面板中间是歌词式列表：当前话正文按句和长句断点切成行，整话可上下滑动，当前行自动居中放大高亮、其余行变淡；点某一行会跳朗读起点并让正文滚到这一句（正在朗读时从该句重读）。**一句话合成一段音频、单独播放**，合成协程会往前预取 3 句；`MediaPlayer` 的句内进度更新系统媒体播放器的进度条。系统 TTS 的 wav 播完即删，系统 TTS 插件另外会清理超过 10 分钟的遗留 wav。面板里有「音源选择」按钮，进入新页面选朗读引擎和音色（选择记在 `reader_tts` 偏好里）；「阅读设置」按钮打开弹窗，调语速（0.5–2.0 倍）、音调（0.5–2.0 倍）和句间停顿（0–3000 ms，存 `reader_tts_settings`）。换书或换话会停。纯符号的段落（`***`、`……` 这类分隔）不进朗读队列，免得交给引擎后报错；朗读时正文页会跟着当前句滚动并把该句高亮（CSS `::highlight`，不支持时退回半透明色块）；退出阅读页后后台朗读仍继续，重新进来会落回当前句。朗读断点按书保存（`reader_tts_progress`，记话号、行号和那一行文本），进程重启后打开朗读面板会落回上次停下的那一行，「开始朗读」从那里接着读；书库进度也跟着朗读位置更新。
+- 媒体播放：朗读引擎放到进程共享的 `ReaderTtsHub`，朗读时由阅读器插件的前台服务 `ReaderPlaybackService`（宿主 `HostPluginService` 代理）挂上 `MediaSession` 和媒体通知，通知栏 / 锁屏 / 系统媒体控制里显示书名与当前话，可播放 / 暂停 / 停止，耳机与蓝牙媒体键走 `MediaSession.Callback`；同时申请音频焦点。离开阅读页继续播放，换书或换话才停止。
+
+- 阅读页全屏：进入阅读页隐藏状态栏和导航栏，边缘滑动只临时唤出，退出阅读页恢复；正文铺满屏幕，只避开刘海 / 挖孔（`WindowInsets.displayCutout`）。
+- 阅读设置全局保存：主题（跟随应用 / 预设 / 自定义底色与文字色）、字号、行距、页边距、首行缩进、字体、音量键翻页（默认关；打开后音量上键上一页、音量下键下一页，面板开着时音量键照常调音量）。改字号或主题时通过页面脚本原地更新 CSS，不重载章节，位置按比例保留。
+- 书签记录「话号 + 话内比例」，存在 `SharedPreferences`，从列表点回跳到原位置。
+- 全文搜索逐章取纯文本，结果按章分组并带命中片段；点结果后用 DOM 文本节点定位到命中位置。
+- 目录 / 书签 / 搜索点中某一话时，当前话直接滚动，别的章节加载到指定落点。
 
 ## 设置
 
 分类拆成二级页：**朗读**（引擎音色、密钥、试听）、**插件管理**（逐个插件启动／停止，带依赖警告）、**安装插件**、**关于**。
+
+插件还可以在设置首页注册扩展面板（`SettingsPanelRegistry`，如「调试面板」「书架同步」），插件停用后入口自动消失。
+
+## 书架同步
+
+`sync` 插件在设置首页注册「书架同步」面板，用 WebDAV / FTP / SFTP 在设备之间、多个备份目标之间同步书架：
+
+- 配置项：可以添加多个备份目标（WebDAV / FTP / SFTP 任选），每个目标填服务器地址、端口（FTP / SFTP 可选，默认 21 / 22）、账号、密码 / 应用密码、远程目录（默认 `ComboReader`）；顶部用标签切换当前编辑的目标，「＋ 添加目标」「删除这个目标」管理列表。应用启动时自动同步是全局开关（默认开）。面板里可以「测试连接」（逐个目标测，会真的写一个探针文件再删掉，FTP 数据通道有问题时不会再误报成功）「立即同步」。
+- 多目标同步：每次先读所有已配置目标的 `shelf.json`，取 `updatedAt` 最新的那个作为基准（主目标），把本地和它按原来的规则合并；合并完再把最终清单和缺的书 / 封面补传到其余目标，并清掉墓碑对应的旧文件。删除按基准目标的清单和本地快照判断；某个目标连不上只记一条失败，其它目标照常同步，全部连不上才报错。同步摘要会写明「基准：目标 N（协议）」和更新了几个备份目标。
+- 主页顶栏原来的刷新按钮现在是同步按钮（`ShelfSyncRegistry`）：已经配置好至少一个目标就直接触发一次同步并 Toast「正在同步书架…」；还没配置就切到设置页并直接打开「书架同步」面板（同步插件没加载时落在设置首页）。设置页按 `SettingsTab(requestPanelId = ...)` 接收这个跳转请求。
+- 同步进度通知：同步期间由 `SyncService` 前台服务（宿主 `HostPluginService` 代理，类型 `dataSync`）在通知栏显示当前步骤和当前文件上传百分比，切到后台 / 锁屏时进程不会因为失去前台而被冻结；同步结束后进度通知换成「同步完成 / 同步失败」的结果通知，点开回到 App。Android 13+ 需要通知权限，面板里点「立即同步」时会先请求授权，面板上也会给出「开启通知」的入口。
+- 传输：WebDAV 复用宿主经 ComboLite → Coil 带进来的 OkHttp 4.12.0（MKCOL / GET / PUT / DELETE，写清单带 ETag 条件请求）；FTP 用宿主带的 Apache Commons Net 3.8.0（明文 FTP、二进制传输，建目录后切到远程目录根；连接后自动探测数据连接方式，依次试 EPSV / PASV，两个被动命令都不支持时退回主动模式，域名有 IPv4 时优先 IPv4；上传按远端 `SIZE` 断点续传，失败会断开重连并重试，清单写入失败也会重连重试，避免一次传输中断后控制连接错位、后续命令收到 `500 Unknown command`）；SFTP 用宿主带的 JSch 2.28.10（密码登录，sftp 通道）。这两个库加在宿主 `app` 的 `implementation` 里，插件只 `compileOnly` 引用。
+- SFTP 首次连接用 TOFU：按主机 SHA-256 记住主机密钥（`combo_sync_hostkeys` 偏好），以后对不上就报错，面板里可以「清空已信任的 SFTP 主机密钥」；FTP / SFTP 没有条件写，并发同步时是后写覆盖（WebDAV 有 ETag 会重试合并）。
+- 阅读设置与朗读断点：同步目录根上的 `settings.json` 保存阅读显示（字号 / 行距 / 字体 / 边距 / 主题色 / 音量键翻页）、朗读语速音调和引擎 / 音色，以及每本书的朗读断点（按书内容 sha256 索引）。阅读设置以最后一次修改时间（`combo_reader_settings_meta`）为准，新的覆盖旧的；朗读断点每本按自己的 `updatedAt` 合并。合并结果写回本机，再覆盖到所有能读到设置文件的目标；阅读页和朗读引擎监听本机偏好，远端的显示 / 朗读设置合入后不需要重启就会生效。TTS API Key 和各同步目标的账号密码仍只存本机，不进这个文件。`settings.json` 是整体覆盖写，不走断点续传。
+- 远端目录结构：`shelf.json`（书清单 + 删除墓碑）、`settings.json`（阅读设置 + 朗读断点）、`books/<sha256>.<ext>`（书文件）、`covers/<sha256>.img`（封面）。三种后端共用这套目录结构。
+- 书的身份是书文件内容的 sha256，两台设备各自导入同一个文件也能对上；加书、删书、阅读进度、收藏、最后打开时间都会同步。删书时写墓碑（`deleted`），另一台设备同步时删掉本地书并清理远端文件；之后重新导入同一本（`addedAt` 晚于墓碑）会撤掉墓碑再重新上传。
+- 进度按「上次同步快照」做三方合并：只一边改了就用那一边，两边都改时 `lastOpenedAt` 新的胜；收藏首次同步取并集，之后只一边改了用那一边，两边都改本地优先。`BookLibrary` 为此新增了 `adoptSynced`（把下载的文件收进书库）和 `applySynced`（写回合并后的进度 / 收藏，不刷新 `lastOpenedAt`）。
+- 首次同步会把本机全部书文件上传；别台设备缺的书会下载，封面也一起传。远端清单里缺条目而没有墓碑时不删本地，只当作清单缺项重新上传，避免清单丢失时误删书。
+- 配置与同步状态分别在 `combo_sync_settings` / `combo_sync_state` 偏好里；多目标存成 `targets` JSON 数组，旧版单目标字段会在第一次读取时自动迁成第一个目标；书的哈希按路径 + 大小 + 修改时间缓存，避免每次同步重算。
 
 ## 构建
 

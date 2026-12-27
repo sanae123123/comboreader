@@ -41,6 +41,8 @@ class HostApp : BaseHostApplication(), IPluginCrashCallback {
     override fun onFrameworkSetup(): suspend () -> Unit = {
         // 插件里的 Activity 通过这个宿主 Activity 代理启动
         PluginManager.proxyManager.setHostActivity(MainActivity::class.java)
+        // 插件里的 Service（朗读播放）通过这个代理启动；需要同样在 Manifest 里占坑
+        PluginManager.proxyManager.setServicePool(listOf(HostPluginService::class.java))
         // 插件与宿主同签，走严格校验；异签插件直接被拒
         PluginManager.setValidationStrategy(ValidationStrategy.Strict)
         PluginCrashHandler.setGlobalClashCallback(this@HostApp)

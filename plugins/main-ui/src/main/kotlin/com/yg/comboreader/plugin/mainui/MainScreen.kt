@@ -1,5 +1,6 @@
 package com.yg.comboreader.plugin.mainui
 
+import android.widget.Toast
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -59,6 +60,7 @@ import androidx.compose.ui.unit.sp
 import com.yg.comboreader.book.api.Book
 import com.yg.comboreader.book.api.BookLibrary
 import com.yg.comboreader.ui.api.ReaderRegistry
+import com.yg.comboreader.ui.api.ShelfSyncRegistry
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import kotlin.math.abs
@@ -103,6 +105,8 @@ fun MainScreen() {
     var busy by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
     var overlay by remember { mutableStateOf<Overlay>(Overlay.None) }
+    // 主页同步按钮发现没配置时，切到设置页并打开这个扩展面板
+    var settingsRequest by rememberSaveable { mutableStateOf<String?>(null) }
 
     var savedIndex by rememberSaveable { mutableStateOf(0) }
     val pagerState = rememberPagerState(initialPage = savedIndex, pageCount = { tabs.size })
@@ -157,6 +161,8 @@ fun MainScreen() {
 
     // 装了 / 卸了阅读器插件，这里要跟着变
     val readers by ReaderRegistry.flow.collectAsState()
+    // 同步插件的配没配置、能不能触发同步，也从注册表拿
+    val syncProviders by ShelfSyncRegistry.flow.collectAsState()
 
     Box(modifier = Modifier.fillMaxSize()) {
         PicaBackdrop()
@@ -236,7 +242,23 @@ fun MainScreen() {
                                                 pagerState.animateScrollToPage(PagerTab.Favorites.ordinal)
                                             }
                                         },
-                                        onRefresh = { scope.launch { BookLibrary.refresh(context) } },
+                                        onSync = {
+                                            val provider = syncProviders.maxByOrNull { it.priority }
+                                            if (provider != null && provider.isConfigured) {
+                                                provider.syncNow()
+                                                Toast.makeText(
+                                                    context,
+                                                    "正在同步书架…",
+                                                    Toast.LENGTH_SHORT,
+                                                ).show()
+                                            } else {
+                                                settingsRequest = provider?.settingsPanelId
+                                                    ?.takeIf { it.isNotBlank() } ?: "sync.panel"
+                                                scope.launch {
+                                                    pagerState.animateScrollToPage(PagerTab.Settings.ordinal)
+                                                }
+                                            }
+                                        },
                                         onOpenSettings = {
                                             scope.launch {
                                                 pagerState.animateScrollToPage(PagerTab.Settings.ordinal)
@@ -262,7 +284,10 @@ fun MainScreen() {
                                         sourceOf = sourceOf,
                                     )
 
-                                    PagerTab.Settings -> SettingsTab()
+                                    PagerTab.Settings -> SettingsTab(
+                                        requestPanelId = settingsRequest,
+                                        onRequestHandled = { settingsRequest = null },
+                                    )
                                 }
                             }
                         }

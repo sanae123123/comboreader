@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>阅读</title>
+  <link rel="stylesheet" href="/reader/reader.css">
+</head>
+<body>
+  <!-- 正文上下各留一段空白：滚进空白才算越过文本边界，页面脚本再据此请求翻话 -->
+  <div id="yg-top"></div>
+  <div id="yg-text"></div>
+  <div id="yg-end"></div>
+  <div id="yg-status"></div>
+  <!-- 常驻页脚：左边电量 + 时间，右边章节位置 + 全书进度 -->
+  <footer id="yg-footer">
+    <span class="yg-footer-group">
+      <span id="yg-battery" class="yg-battery" aria-hidden="true"><span id="yg-battery-fill" class="yg-battery-fill"></span></span>
+      <span id="yg-time">--:--</span>
+    </span>
+    <span class="yg-footer-group">
+      <span id="yg-page">--/--</span>
+      <span id="yg-percent">--</span>
+    </span>
+  </footer>
+  <script>
+    // 脚本加载失败或运行时抛错时通知 Kotlin 解锁，别让页面一直等 ready()
+    window.addEventListener('error', function (e) {
+      try {
+        if (!window.YGBridge || !YGBridge.error) return;
+        var target = e && e.target;
+        var message = (e && e.message) || (target && (target.src || target.href)) || '脚本错误';
+        YGBridge.error(String(message));
+      } catch (_) {}
+    }, true);
+  </script>
+  <script src="/reader/reader.js"></script>
+</body>
+</html>

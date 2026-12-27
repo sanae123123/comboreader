@@ -45,12 +45,16 @@ class ReaderPluginEntry : IPluginEntryClass {
     }
 
     override fun onLoad(context: PluginContext) {
+        // 阅读页的 html / css / js 在插件自己的 APK 里，注册给宿主的 HTTP 服务去读
+        ReaderPageAssets.install(context.pluginInfo.path)
         ReaderRegistry.register(reader)
         android.util.Log.i("ReaderPlugin", "阅读器已注册")
     }
 
     override fun onUnload() {
         ReaderRegistry.unregister(reader.id)
+        ReaderTtsHub.peek()?.stop()
+        ReaderPageAssets.uninstall()
         android.util.Log.i("ReaderPlugin", "阅读器已注销")
     }
 

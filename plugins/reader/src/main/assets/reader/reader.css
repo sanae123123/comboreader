@@ -1,0 +1,154 @@
+/*
+ * 阅读页基础样式。只放与阅读设置无关的规则。
+ *
+ * 字号 / 颜色 / 行距 / 边距 / 缩进由 reader.js 写进 #yg-live-style（带 !important），
+ * 这样原书样式表压不过用户设置。正文取回来之前背景保持透明，让 WebView 底下
+ * 阅读界面的 Surface 透出来，深色主题翻页时不会闪一下白底。
+ */
+html,
+body {
+  margin: 0;
+  padding: 0;
+  background: var(--yg-bg, transparent);
+  color: var(--yg-fg, inherit);
+}
+
+body {
+  padding: 12px var(--yg-padding-h, 18px) 40px;
+  font-size: var(--yg-font-size, 17px);
+  line-height: var(--yg-line-height, 1.8);
+  font-family: var(--yg-font-family, sans-serif);
+  word-wrap: break-word;
+  overflow-wrap: break-word;
+  -webkit-text-size-adjust: 100%;
+}
+
+p {
+  margin: 0 0 14px;
+  text-indent: var(--yg-text-indent, 2em);
+}
+
+h1,
+h2,
+h3,
+h4,
+h5,
+h6 {
+  margin: 18px 0 12px;
+  font-size: 1.15em;
+  line-height: 1.5;
+  text-indent: 0;
+}
+
+img {
+  display: block;
+  max-width: 100% !important;
+  height: auto !important;
+  margin: 0 auto 16px;
+}
+
+a {
+  color: inherit;
+}
+
+.chapter-break {
+  margin: 26px 0;
+  border: 0;
+  border-top: 1px dashed rgba(128, 128, 128, .35);
+}
+
+#yg-top,
+#yg-end {
+  width: 100%;
+}
+
+#yg-status {
+  display: none;
+  position: fixed;
+  top: 40%;
+  right: 0;
+  left: 0;
+  padding: 0 24px;
+  font-size: 14px;
+  text-align: center;
+  color: #888;
+  opacity: .6;
+  pointer-events: none;
+}
+
+#yg-status.yg-error {
+  display: block;
+  opacity: 1;
+}
+
+/* 常驻页脚：贴着视口底边，不拦触摸，跟着阅读主题走 */
+#yg-footer {
+  position: fixed;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  box-sizing: border-box;
+  height: 24px;
+  padding: 0 14px;
+  background: var(--yg-bg, transparent);
+  color: var(--yg-fg, #9AA0A6);
+  font-size: 11px;
+  line-height: 1;
+  letter-spacing: .2px;
+  pointer-events: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.yg-footer-group {
+  display: inline-flex;
+  align-items: center;
+  opacity: .6;
+}
+
+#yg-page {
+  margin-right: 8px;
+}
+
+/* 电量图标：外框 + 右侧电极，里面的填充条按电量改宽度 */
+.yg-battery {
+  position: relative;
+  display: inline-block;
+  box-sizing: border-box;
+  width: 20px;
+  height: 10px;
+  margin-right: 5px;
+  border: 1px solid currentColor;
+  border-radius: 2px;
+}
+
+.yg-battery::after {
+  position: absolute;
+  top: 2px;
+  right: -3px;
+  width: 2px;
+  height: 4px;
+  border-radius: 0 1px 1px 0;
+  background: currentColor;
+  content: '';
+}
+
+.yg-battery-fill {
+  position: absolute;
+  top: 1px;
+  bottom: 1px;
+  left: 1px;
+  width: 0;
+  border-radius: 1px;
+  background: currentColor;
+}
+
+/* 朗读时正文的当前句高亮（CSS Custom Highlight API） */
+::highlight(yg-reading) {
+  background-color: rgba(255, 200, 0, .42);
+  color: inherit;
+}

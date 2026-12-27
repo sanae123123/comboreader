@@ -42,26 +42,20 @@ object BookContent {
     suspend fun load(context: Context, book: Book, chapter: Chapter): String =
         BookFormatRegistry.find(book.format)?.load(context, book, chapter) ?: ""
 
-    /** 取某一章的完整 HTML，直接喂给 WebView。 */
-    suspend fun chapterHtml(
+    /** 取某一章的正文 HTML 片段和原书样式表。 */
+    suspend fun chapterContent(
         context: Context,
         book: Book,
         chapter: Chapter,
-        style: ReaderStyle = ReaderStyle(),
         resourceUrl: ((String) -> String)? = null,
-        anchorBottom: Boolean = false,
-        startFraction: Float = -1f,
-    ): String = BookFormatRegistry.find(book.format)?.chapterHtml(
+    ): BookChapterContent = BookFormatRegistry.find(book.format)?.chapterContent(
         context = context,
         book = book,
         chapter = chapter,
-        style = style,
         resourceUrl = resourceUrl,
-        anchorBottom = anchorBottom,
-        startFraction = startFraction,
-    ) ?: ""
+    ) ?: BookChapterContent()
 
-    /** 读取正文 HTML 里交给资源回调的那个路径。 */
+    /** 读取正文里交给资源回调的那个路径。 */
     suspend fun resource(context: Context, book: Book, path: String): BookResource? =
         BookFormatRegistry.find(book.format)?.resource(context, book, path)
 }

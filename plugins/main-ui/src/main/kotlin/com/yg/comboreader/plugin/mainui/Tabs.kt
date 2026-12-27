@@ -70,7 +70,7 @@ import com.yg.comboreader.book.api.Book
 /**
  * 主页照 Koodo Reader 的版式排：
  *
- * 1. 顶栏一行：大标题 + 一排圆形药丸按钮（更多 / 搜索 / 刷新）+ 一颗宽药丸「+ 导入」；
+ * 1. 顶栏一行：大标题 + 一排圆形药丸按钮（更多 / 搜索 / 同步）+ 一颗宽药丸「+ 导入」；
  * 2. 继续阅读：一张大卡片，左封面右信息，底部一条进度；
  * 3. 四个圆形快捷入口（收藏 / 最近加入 / 最近阅读 / 全部），浅色底 + 同色系图标；
  * 4. 白色大卡里三列书格，底部居中写总数。
@@ -85,7 +85,7 @@ internal fun HomeTab(
     onImport: () -> Unit,
     onGoShelf: () -> Unit,
     onGoFavorites: () -> Unit,
-    onRefresh: () -> Unit,
+    onSync: () -> Unit,
     onOpenSettings: () -> Unit,
     sourceOf: @Composable (Book) -> Modifier = { Modifier },
 ) {
@@ -115,8 +115,8 @@ internal fun HomeTab(
                     Spacer(Modifier.width(8.dp))
                     RoundIconButton(
                         icon = Icons.Filled.Refresh,
-                        description = "刷新书库",
-                        onClick = onRefresh,
+                        description = "同步书架",
+                        onClick = onSync,
                     )
                     Spacer(Modifier.width(8.dp))
                     AddPillButton(busy = busy, onClick = onImport)

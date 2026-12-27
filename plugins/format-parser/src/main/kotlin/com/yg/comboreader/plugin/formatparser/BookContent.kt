@@ -2,11 +2,11 @@ package com.yg.comboreader.plugin.formatparser
 
 import android.content.Context
 import com.yg.comboreader.book.api.Book
+import com.yg.comboreader.book.api.BookChapterContent
 import com.yg.comboreader.book.api.BookFormatParser
 import com.yg.comboreader.book.api.BookMetadata
 import com.yg.comboreader.book.api.BookResource
 import com.yg.comboreader.book.api.Chapter
-import com.yg.comboreader.book.api.ReaderStyle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -93,29 +93,24 @@ internal object BookContent : BookFormatParser {
     }
 
     /**
-     * 取某一章的完整 HTML，直接喂给 WebView。
+     * 取某一章的正文数据，交给阅读页的 JSON 接口。
      *
-     * 解析全部在这里做完：正文提出来、脚本剥掉、`<link rel=stylesheet>` 内联成 `<style>`、
-     * css 里的 url() 和 `<img src>` 全部换成 data URI。交出去的是一份自包含文档，
-     * WebView 不需要联网、不需要拦请求，兼容性最好。
+     * 这里只做内容层面的处理：正文提出来、脚本剥掉、`<link rel=stylesheet>` 的内容收成
+     * CSS 列表、css 里的 url() 和 `<img src>` 换成可访问地址（没有服务时退回 data URI）。
+     * 页面外壳、样式和脚本都在阅读器插件的 assets/reader 里，解析器不再拼整页 HTML。
      */
-    override suspend fun chapterHtml(
+    override suspend fun chapterContent(
         context: Context,
         book: Book,
         chapter: Chapter,
-        style: ReaderStyle,
         /** zip 内路径 → 可访问 URL。给了就走 HTTP 取资源，没给就把资源内联成 data URI。 */
         resourceUrl: ((String) -> String)?,
-        /** true：这一话要停在末尾（从下一话翻回来时用），页面自己贴底，图片撑高也跟着贴 */
-        anchorBottom: Boolean,
-        /** 0..1：重进这本书时停在这一话的哪个位置（按可滚高度的比例），<0 表示按默认落点 */
-        startFraction: Float,
-    ): String = withContext(Dispatchers.IO) {
+    ): BookChapterContent = withContext(Dispatchers.IO) {
         val file = File(book.filePath)
-        if (!file.exists()) return@withContext page(emptyList(), style, "", anchorBottom, startFraction)
+        if (!file.exists()) return@withContext BookChapterContent()
         runCatching {
             val bodies = ArrayList<String>()
-            var css = ""
+            val css = ArrayList<String>()
             val hrefs = chapter.hrefs.ifEmpty { listOfNotNull(chapter.href) }
             if (hrefs.isNotEmpty()) {
                 ZipFile(file).use { zip ->
@@ -123,16 +118,20 @@ internal object BookContent : BookFormatParser {
                         if (href.isBlank()) return@forEach
                         val parts = epubChapterParts(zip, href, resourceUrl)
                         if (parts.body.isNotBlank()) bodies.add(parts.body)
-                        if (css.isBlank()) css = parts.css
+                        // 一章可能横跨多个 xhtml，各自带的样式表都要留着
+                        css.addAll(parts.css)
                     }
                 }
             } else {
                 val parts = txtChapterParts(file, chapter, null)
                 if (parts.body.isNotBlank()) bodies.add(parts.body)
-                css = parts.css
+                css.addAll(parts.css)
             }
-            page(bodies, style, css, anchorBottom, startFraction)
-        }.getOrElse { page(emptyList(), style, "", anchorBottom, startFraction) }
+            BookChapterContent(
+                html = bodies.joinToString("") { body -> "<div class=\"chapter-body\">$body</div>" },
+                css = css,
+            )
+        }.getOrElse { BookChapterContent() }
     }
 
     // ---------- epub ----------
@@ -385,8 +384,8 @@ internal object BookContent : BookFormatParser {
 
         // ---------- HTML 渲染数据 ----------
 
-    /** 一章拆成「原书样式」+「正文片段」，多章共用一个文档时要拆开拼。 */
-    private class ChapterParts(val css: String, val body: String)
+    /** 一章拆成「原书样式表」+「正文片段」，多章共用一个文档时要拆开拼。 */
+    private class ChapterParts(val css: List<String>, val body: String)
 
     private fun epubChapterParts(
         zip: ZipFile,
@@ -395,7 +394,7 @@ internal object BookContent : BookFormatParser {
     ): ChapterParts {
         val raw = readZipEntry(zip, href)
         val baseDir = href.substringBeforeLast('/', "")
-        val headCss = StringBuilder()
+        val headCss = ArrayList<String>()
 
         // 原书样式表整份内联，图床引用换成可访问地址
         Regex("<link\\b[^>]*>", RegexOption.IGNORE_CASE).findAll(raw).forEach { m ->
@@ -405,9 +404,7 @@ internal object BookContent : BookFormatParser {
             val path = resolvePath(baseDir, cssHref) ?: return@forEach
             val css = readZipEntry(zip, path)
             if (css.isNotBlank()) {
-                headCss.append("<style>")
-                headCss.append(cssWithResources(zip, path, css, resourceUrl))
-                headCss.append("</style>")
+                headCss.add(cssWithResources(zip, path, css, resourceUrl))
             }
         }
 
@@ -432,7 +429,7 @@ internal object BookContent : BookFormatParser {
             }
         }
 
-        return ChapterParts(headCss.toString(), body)
+        return ChapterParts(headCss, body)
     }
 
     private fun txtChapterParts(file: File, chapter: Chapter, cached: String?): ChapterParts {
@@ -444,215 +441,8 @@ internal object BookContent : BookFormatParser {
             .map { it.trim() }
             .filter { it.isNotEmpty() }
             .joinToString("\n") { "<p>${escape(it)}</p>" }
-        return ChapterParts("", body)
+        return ChapterParts(emptyList(), body)
     }
-
-    /** 一份自包含的阅读页：阅读样式在前，原书样式在后（原书样式可以覆盖它）。 */
-    private fun page(
-        bodies: List<String>,
-        style: ReaderStyle,
-        extraCss: String = "",
-        anchorBottom: Boolean = false,
-        startFraction: Float = -1f,
-    ): String {
-        val indent = if (style.textIndent) "text-indent:2em;" else ""
-        return buildString {
-            append("<!DOCTYPE html><html><head><meta charset=\"utf-8\">")
-            append("<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">")
-            append("<style>")
-            append("html,body{margin:0;padding:0;background:${style.background};color:${style.foreground};}")
-            append("body{padding:12px 18px 40px;font-size:${style.fontSizeSp}px;line-height:${style.lineHeight};")
-            append("word-wrap:break-word;overflow-wrap:break-word;-webkit-text-size-adjust:100%;}")
-            append("p{$indent margin:0 0 14px;}")
-            append("h1,h2,h3,h4,h5,h6{text-indent:0;font-size:1.15em;line-height:1.5;margin:18px 0 12px;}")
-            append("img{max-width:100%!important;height:auto!important;display:block;margin:0 auto 16px;}")
-            append("a{color:inherit;}")
-            append(".chapter-break{border:0;border-top:1px dashed rgba(128,128,128,.35);margin:26px 0;}")
-            append("</style>")
-            append(extraCss)
-            append("</head><body>")
-            // 正文上下各留一段空白：这两段是 HTML 的一部分，滚进它们才算「翻过了文本边界」
-            append("<div id=\"yg-top\" style=\"height:").append(style.topBlankVh).append("vh\"></div>")
-            append("<div id=\"yg-text\">")
-            bodies.forEach { body ->
-                append("<div class=\"chapter-body\">").append(body).append("</div>")
-            }
-            append("</div>")
-            append("<div id=\"yg-end\" style=\"height:").append(style.endBlankVh).append("vh\"></div>")
-            // 翻到边界的脚本：过了留白再拽够 EDGE_DISTANCE 像素，就通过 JS 桥通知 Kotlin 换话
-            append(edgeScript(anchorBottom, style.topBlankVh, style.endBlankVh, startFraction))
-            append("</body></html>")
-        }
-    }
-
-    /**
-     * 边界翻页脚本：页面自己判断「到底了没有」，越过边界后的位移也由页面自己搬（不回弹），
-     * 攒够 [EDGE_DISTANCE] 像素就调 YGBridge.edge(1/-1) 让 Kotlin 换话。Kotlin 只管换话本身。
-     */
-    private fun edgeScript(anchorBottom: Boolean, topBlankVh: Int, endBlankVh: Int, startFraction: Float): String = """
-        <script>
-        (function () {
-          var ANCHOR_BOTTOM = ${if (anchorBottom) "true" else "false"};
-          var START_FRAC = $startFraction;
-          var TOP_VH = $topBlankVh, END_VH = $endBlankVh;
-          var root = document.documentElement;
-          var lastY = null, fired = false, placed = false, armed = false;
-          // 本页是否被用户碰过：没碰过时出现的滚动是上一页甩过来的残留惯性（或图片改布局），
-          // 一律钉回本页落点、且不许翻话 —— 这是连续翻话被惯性弹回去的根因。
-          var touched = false, driftLogged = false;
-
-          function el(id) { return document.getElementById(id); }
-          function textBox() { return el('yg-text'); }
-          function viewH() { return window.innerHeight || root.clientHeight || 1; }
-
-          // 留白直接用像素写死：不赌 vh 在各家 WebView 的解释，也保证「看得见、滚得进」
-          function sizeBlanks() {
-            var h = viewH();
-            var top = el('yg-top'), end = el('yg-end');
-            if (top) top.style.height = Math.round(h * TOP_VH / 100) + 'px';
-            if (end) end.style.height = Math.round(h * END_VH / 100) + 'px';
-          }
-
-          // 整篇文档高度：多来源取最大值，免得某个属性把留白漏算
-          function contentH() {
-            var end = el('yg-end');
-            var h = Math.max(root.scrollHeight, document.body ? document.body.scrollHeight : 0);
-            if (end) h = Math.max(h, end.offsetTop + end.offsetHeight);
-            return h;
-          }
-          function maxScroll() { return Math.max(0, contentH() - viewH()); }
-
-          // 「已经翻到 HTML 边界」：视口底已经追平文档底
-          function atHtmlEnd() { return window.scrollY + viewH() >= contentH() - 4; }
-          function atHtmlStart() { return window.scrollY <= 4; }
-
-          function diag(tag) {
-            try {
-              var t = textBox(), end = el('yg-end');
-              YGBridge.state(tag +
-                ' vh=' + viewH() + ' ch=' + contentH() + ' max=' + Math.round(maxScroll()) +
-                ' y=' + Math.round(window.scrollY) +
-                ' top=' + (t ? t.offsetTop : -1) + ' th=' + (t ? t.offsetHeight : -1) +
-                ' endTop=' + (end ? end.offsetTop : -1) + ' endH=' + (end ? end.offsetHeight : -1) +
-                ' frac=' + (Math.round(window.scrollY / Math.max(1, maxScroll()) * 1000) / 1000) +
-                ' atEnd=' + atHtmlEnd() + ' atStart=' + atHtmlStart());
-            } catch (e) {}
-          }
-          window.__ygDiag = diag;
-
-          function notify(dir) {
-            if (fired) return;
-            fired = true;
-            diag('notify ' + dir);
-            try { YGBridge.edge(dir); } catch (e) {}
-            // 到了书的头/尾（或这一下没走成）时 Kotlin 不会换页：本页得自己把锁放掉，
-            // 不然这一页之后再滑到边界也再不会翻话了。
-            setTimeout(function () { fired = false; lastTop = window.scrollY; }, 900);
-          }
-
-          // 元素到文档顶的绝对距离（offsetParent 可能不是 body）
-          function absTop(e) {
-            var y = 0;
-            while (e) { y += e.offsetTop; e = e.offsetParent; }
-            return y;
-          }
-
-          // 正文里第一个「有效内容」的纵坐标：有字的块，或者有插图 —— 空 p、br、hr 都跳过
-          function firstContentTop() {
-            var t = textBox();
-            if (!t) return 0;
-            var kids = t.getElementsByTagName('*');
-            for (var i = 0; i < kids.length; i++) {
-              var e = kids[i];
-              if (e.offsetHeight < 8) continue;
-              var hasImg = !!e.querySelector('img, image, svg');
-              var hasText = e.textContent && e.textContent.replace(/\s/g, '').length > 0;
-              if (!hasImg && !hasText) continue;
-              // 图片本身：直接停在它上沿，别被父级的内边距推下去
-              if (e.tagName === 'IMG') return absTop(e);
-              if (hasImg || hasText) return absTop(e);
-            }
-            return t.offsetTop;
-          }
-
-          // 落点：新一话停在正文第一个有效内容（可能是插图）的开始；从下一话翻回来则停在正文结尾。
-          function place() {
-            var t = textBox();
-            if (!t) return;
-            if (ANCHOR_BOTTOM) {
-              window.scrollTo(0, Math.max(0, t.offsetTop + t.offsetHeight - viewH() + 1));
-            } else if (START_FRAC >= 0) {
-              // 重进这本书：还原到上次离开时的位置（图片加载撑高后每帧重算）
-              window.scrollTo(0, Math.round(maxScroll() * START_FRAC));
-            } else {
-              window.scrollTo(0, Math.max(0, firstContentTop()));
-            }
-            placed = true;
-          }
-
-          sizeBlanks();
-          place();
-          window.addEventListener('resize', function () { sizeBlanks(); });
-
-          // 插图陆续解码会改布局：头 6 秒内持续校正落点，用户一动手就停。
-          // 用户没碰之前每一帧都钉回落点，残留惯性抢不过它。
-          var stopped = false, t0 = Date.now();
-          document.addEventListener('touchstart', function () {
-            stopped = true; touched = true; armed = true;
-          }, true);
-          (function loop() {
-            if (stopped || Date.now() - t0 > 6000) return;
-            if (!touched) place();
-            requestAnimationFrame(loop);
-          })();
-
-          setTimeout(function () { armed = true; diag('load'); }, 600);
-
-          // 滚到 HTML 边界就自动翻，不用再补一次拖动。
-          // 方向只在位置真的变了才更新：滚到边界被钳住后还可能来几条位移不变的 scroll，
-          // 若把「没动」当成反向，就会把这一次翻页吞掉（滑到底了没反应）。
-          var settle = null, lastTop = 0, lastDir = 0;
-          document.addEventListener('scroll', function () {
-            var top = window.scrollY;
-            if (top > lastTop) lastDir = 1;
-            else if (top < lastTop) lastDir = -1;
-            lastTop = top;
-            if (!touched) {
-              // 还没被用户碰过：这是上一页的惯性在推本页，记一笔，不翻话
-              if (!driftLogged) { driftLogged = true; diag('drift'); }
-              return;
-            }
-            if (!armed || fired) return;
-            if (settle) clearTimeout(settle);
-            settle = setTimeout(function () {
-              if (fired || !armed || !touched) return;
-              if (atHtmlEnd() && lastDir > 0) notify(1);
-              else if (atHtmlStart() && lastDir < 0) notify(-1);
-            }, 140);
-          }, { passive: true });
-
-          document.addEventListener('touchstart', function (e) {
-            if (e.touches.length !== 1) { lastY = null; return; }
-            lastY = e.touches[0].clientY;
-          }, { passive: true });
-
-          document.addEventListener('touchmove', function (e) {
-            if (e.touches.length !== 1) { lastY = null; return; }
-            var y = e.touches[0].clientY;
-            // 手指在翻页前就按着，新页不会再来一次 touchstart：看到 move 就当用户接管
-            if (!touched) { touched = true; stopped = true; armed = true; }
-            if (lastY === null) { lastY = y; return; }
-            var dy = y - lastY;
-            lastY = y;
-            if (fired) return;
-            if (dy < 0 && atHtmlEnd()) notify(1);
-            else if (dy > 0 && atHtmlStart()) notify(-1);
-          }, { passive: true });
-
-          document.addEventListener('touchend', function () { lastY = null; }, { passive: true });
-        })();
-        </script>
-    """.trimIndent()
 
     /** css 里的 url(x) 换成服务地址；没有服务时退回 data URI。 */
     private fun cssWithResources(

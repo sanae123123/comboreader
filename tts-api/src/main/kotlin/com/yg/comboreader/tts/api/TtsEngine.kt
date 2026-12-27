@@ -17,11 +17,13 @@ data class TtsVoice(
 /**
  * 一次合成请求。
  * @param speed 语速，引擎自行解释；约定范围 -500..500，0 为正常
+ * @param pitch 音调倍率，1.0 为原始音调，约定范围 0.5..2.0；不支持的引擎可以忽略
  */
 data class TtsRequest(
     val text: String,
     val voiceId: String,
     val speed: Int = 0,
+    val pitch: Float = 1.0f,
 )
 
 /** 合成结果 */

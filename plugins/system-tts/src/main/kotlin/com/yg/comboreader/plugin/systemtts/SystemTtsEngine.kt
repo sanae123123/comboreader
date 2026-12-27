@@ -55,8 +55,10 @@ class SystemTtsEngine : TtsEngine {
                 tts.language = Locale.SIMPLIFIED_CHINESE
                 val rate = (1.0f + request.speed / 500.0f).coerceIn(0.3f, 2.0f)
                 tts.setSpeechRate(rate)
+                tts.setPitch(request.pitch.coerceIn(0.5f, 2.0f))
 
                 env.workDir.mkdirs()
+                cleanStaleWavs(env.workDir)
                 val out = File(env.workDir, "system-${System.currentTimeMillis()}.wav")
                 val doneLatch = CountDownLatch(1)
                 var ok = false
@@ -80,9 +82,11 @@ class SystemTtsEngine : TtsEngine {
                 }
                 val queued = tts.synthesizeToFile(request.text, params, out, "combo")
                 if (queued != TextToSpeech.SUCCESS) {
+                    out.delete()
                     return@withContext TtsOutput.Error("提交合成失败（code=$queued）")
                 }
                 if (!doneLatch.await(90, TimeUnit.SECONDS) || !ok) {
+                    out.delete()
                     return@withContext TtsOutput.Error("合成超时或失败")
                 }
                 if (!out.exists() || out.length() == 0L) {
@@ -95,4 +99,18 @@ class SystemTtsEngine : TtsEngine {
                 runCatching { tts.shutdown() }
             }
         }
+
+    /** 上一次异常退出 / 被取消留下、已经放很久的 wav，顺手清掉；正在播的（近期的）不动。 */
+    private fun cleanStaleWavs(dir: File) {
+        val cutoff = System.currentTimeMillis() - 10 * 60 * 1000L
+        dir.listFiles()?.forEach { file ->
+            if (file.isFile &&
+                file.name.startsWith("system-") &&
+                file.name.endsWith(".wav") &&
+                file.lastModified() < cutoff
+            ) {
+                runCatching { file.delete() }
+            }
+        }
+    }
 }
