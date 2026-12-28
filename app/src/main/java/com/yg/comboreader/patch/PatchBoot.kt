@@ -2,6 +2,7 @@ package com.yg.comboreader.patch
 
 import android.content.pm.ApplicationInfo
 import android.util.Log
+import com.yg.comboreader.BuildConfig
 import dalvik.system.DexClassLoader
 import org.json.JSONArray
 import org.json.JSONObject
@@ -32,6 +33,18 @@ internal object PatchBoot {
 
     private const val TAG = "PatchBoot"
     private const val HOST_ID_META = "com.yg.comboreader.patch.HOST_ID"
+
+    /**
+     * 读宿主版本标识。进程启动时 ApplicationInfo 通常没有带 GET_META_DATA，
+     * metaData 读不到；这时用编译期写进 BuildConfig 的同一个值兜底（常量会被内联）。
+     */
+    private fun readHostId(ai: ApplicationInfo): String? {
+        val fromManifest = ai.metaData?.getString(HOST_ID_META)
+        if (!fromManifest.isNullOrEmpty()) {
+            return fromManifest
+        }
+        return BuildConfig.HOST_PATCH_ID.takeIf { it.isNotEmpty() }
+    }
 
     fun create(cl: ClassLoader, ai: ApplicationInfo): ClassLoader? {
         val patchDexes = prepare(ai)
@@ -64,7 +77,8 @@ internal object PatchBoot {
      * AppComponentFactory，由 LegacyPatchInstaller 反射前置到 App 的 PathClassLoader。
      */
     internal fun prepare(ai: ApplicationInfo): List<File> {
-        val hostId = ai.metaData?.getString(HOST_ID_META)
+        val hostId = readHostId(ai)
+        Log.i(TAG, "宿主 HOST_ID：$hostId")
         val dir = File(ai.dataDir, "files/patches")
         // 优先级高的在前；DexClassLoader 按 dexPath 顺序解析同名类。
         val items = loadStaticItems(ai, dir).sortedByDescending { it.priority }
@@ -218,7 +232,7 @@ internal object PatchBoot {
         return try {
             val root = JSONObject(manifestFile.readText())
             val expectId = root.optString("hostId", "")
-            val hostId = ai.metaData?.getString("com.yg.comboreader.patch.HOST_ID")
+            val hostId = readHostId(ai)
             if (expectId.isEmpty() || hostId.isNullOrEmpty() || expectId != hostId) {
                 Log.w(TAG, "补丁宿主版本不匹配：补丁清单 $expectId，本机 $hostId")
                 return emptyList()

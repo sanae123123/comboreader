@@ -3,6 +3,8 @@ package com.yg.comboreader.patch.api
 import android.app.Application
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
@@ -48,6 +50,37 @@ object PatchHost {
     private const val LEGACY_MIXIN_ASSET = "mixin.dex"
     private const val MIXIN_DIR = "mixins"
 
+    /**
+     * 读宿主 APK 的 HOST_ID。
+     *
+     * 进程里拿到的 ApplicationInfo 通常是没带 GET_META_DATA 加载的，metaData 会是 null；
+     * 这时再向 PackageManager 请求一次带 GET_META_DATA 的 ApplicationInfo。
+     */
+    private fun readHostId(app: Application): String? {
+        val direct = app.applicationInfo.metaData?.getString(HOST_ID_META)
+        if (!direct.isNullOrEmpty()) {
+            return direct
+        }
+        return try {
+            val pm = app.packageManager
+            val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getApplicationInfo(
+                    app.packageName,
+                    PackageManager.ApplicationInfoFlags.of(
+                        PackageManager.GET_META_DATA.toLong(),
+                    ),
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getApplicationInfo(app.packageName, PackageManager.GET_META_DATA)
+            }
+            info.metaData?.getString(HOST_ID_META)
+        } catch (t: Throwable) {
+            Log.w(TAG, "从 PackageManager 读取宿主 HOST_ID 失败", t)
+            null
+        }
+    }
+
     /** 本次进程启动后，哪些插件的宿主 mixin 已登记但还没生效。 */
     private val restartRequiredPlugins = HashSet<String>()
 
@@ -61,9 +94,12 @@ object PatchHost {
     ): String {
         val dir = File(app.filesDir, MIXIN_DIR)
         dir.mkdirs()
-        val hostId = app.applicationInfo.metaData?.getString(HOST_ID_META)
+        val hostId = readHostId(app)
         if (hostId.isNullOrEmpty()) {
-            Log.w(TAG, "宿主没有 HOST_ID meta-data，无法确认版本")
+            Log.w(
+                TAG,
+                "宿主没有 HOST_ID meta-data，无法确认版本（package=${app.packageName}）",
+            )
             return "NO_HOST_ID"
         }
 

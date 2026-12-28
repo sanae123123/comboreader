@@ -9,8 +9,8 @@ plugins {
 }
 
 // 补丁清单按「版本名#版本号」绑定宿主；改版本时这里和清单要一起走。
-val appVersionName = "0.2.0"
-val appVersionCode = 2
+val appVersionName = "0.2.1"
+val appVersionCode = 3
 
 android {
     namespace = "com.yg.comboreader"
@@ -23,6 +23,8 @@ android {
         versionCode = appVersionCode
         versionName = appVersionName
         manifestPlaceholders["hostPatchId"] = "$appVersionName#$appVersionCode"
+        // 进程启动早期读不到 ApplicationInfo.metaData 时，用它兜底；与清单里的 hostPatchId 保持一致。
+        buildConfigField("String", "HOST_PATCH_ID", "\"$appVersionName#$appVersionCode\"")
     }
 
     signingConfigs {

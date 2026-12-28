@@ -244,14 +244,19 @@ internal class ReaderTts(private val context: Context) {
             var failed = false
             var producer: Job? = null
             var queue: Channel<TtsOutput>? = null
+            var contentLines: List<String> = emptyList()
+            var resumeLine: Int? = null
             try {
                 val lines = ensureLines(book, chapter, key)
+                contentLines = lines
                 if (lines.isEmpty()) {
                     failed = true
                     onError?.invoke("这一话没有可朗读的正文")
                     return@launch
                 }
                 val startAt = pendingStartLine.coerceIn(0, lines.lastIndex)
+                pendingStartLine = startAt
+                resumeLine = startAt
                 _currentLine.value = startAt
                 _sentenceProgress.value = ReaderSentenceProgress(0L, 0L)
                 // 朗读起点就记下来：中途被杀进程也不会又从头开始
@@ -284,11 +289,13 @@ internal class ReaderTts(private val context: Context) {
                     coroutineContext.ensureActive()
                     val out = buffer.receiveCatching().getOrNull()
                     if (out == null) {
+                        resumeLine = index
                         failed = true
                         onError?.invoke("朗读失败：没有音频输出")
                         return@launch
                     }
                     if (out is TtsOutput.Error) {
+                        resumeLine = index
                         failed = true
                         onError?.invoke("朗读失败：${out.message}")
                         return@launch
@@ -303,6 +310,8 @@ internal class ReaderTts(private val context: Context) {
                     }
 
                     _currentLine.value = index
+                    pendingStartLine = index
+                    resumeLine = index
                     _sentenceProgress.value = ReaderSentenceProgress(0L, 0L)
                     if (index != startAt) rememberLine(book, chapter, lines, index)
                     // 这一句播放期间按 MediaPlayer 的位置更新句内进度
@@ -332,6 +341,9 @@ internal class ReaderTts(private val context: Context) {
                 throw e
             } catch (t: Throwable) {
                 failed = true
+                if (contentLines.isNotEmpty()) {
+                    resumeLine = _currentLine.value.coerceIn(0, contentLines.lastIndex)
+                }
                 onError?.invoke("朗读出错：${t.message ?: t.javaClass.simpleName}")
             } finally {
                 // 取消预取，把已经合成但没有播到的 wav 也删掉
@@ -345,6 +357,14 @@ internal class ReaderTts(private val context: Context) {
                 }
                 // stop() 会自己清状态；只有自然结束 / 自己失败时才由这里收尾
                 if (gen == generation) {
+                    // 异常停下来的那一句留在断点上，下次「开始朗读」从那里接，
+                    // 不能沿用开场时的旧 pendingStartLine，否则会跳回起始位置。
+                    if (failed && contentLines.isNotEmpty()) {
+                        val retry = (resumeLine ?: _currentLine.value)
+                            .coerceIn(0, contentLines.lastIndex)
+                        pendingStartLine = retry
+                        rememberLine(book, chapter, contentLines, retry)
+                    }
                     stopPlayer()
                     job = null
                     _speaking.value = false
