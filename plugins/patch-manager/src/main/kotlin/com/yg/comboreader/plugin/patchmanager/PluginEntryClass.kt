@@ -1,16 +1,30 @@
 package com.yg.comboreader.plugin.patchmanager
 
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.combo.core.api.IPluginEntryClass
 import com.combo.core.model.PluginContext
 import com.yg.comboreader.patch.api.PatchHost
-import com.yg.comboreader.patch.api.PluginPatchRuntime
+import com.yg.comboreader.patch.api.PatchSettings
 import com.yg.comboreader.patch.api.PluginPatchHooks
+import com.yg.comboreader.patch.api.PluginPatchRuntime
 import org.koin.core.module.Module
 
 /**
@@ -70,11 +84,39 @@ class PluginEntryClass : IPluginEntryClass {
 
     @Composable
     override fun Content() {
+        val context = LocalContext.current
+        var allowHostMismatch by remember {
+            mutableStateOf(PatchSettings.allowHostMismatch(context))
+        }
         Column(modifier = Modifier.padding(16.dp)) {
             Text("插件补丁管理")
             Text("最先加载；mixin 织入宿主 PluginLifecycleManager")
             Text("支持插件间 mixin：源插件优先级必须高于目标插件")
             Text("目标插件实例化前注入补丁 ClassLoader，冷启动生效")
+            Spacer(Modifier.height(16.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "宿主版本变化后继续尝试旧 mixin",
+                    fontSize = 14.sp,
+                    modifier = Modifier.weight(1f),
+                )
+                Switch(
+                    checked = allowHostMismatch,
+                    onCheckedChange = { checked ->
+                        allowHostMismatch = checked
+                        PatchSettings.setAllowHostMismatch(context, checked)
+                    },
+                )
+            }
+            Text(
+                text = "逐个目标类、注入点尝试：目标类或方法不存在时只跳过对应项，不会因此停用其他插件的补丁。修改后下次启动生效。",
+                fontSize = 12.sp,
+                lineHeight = 17.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
     }
 

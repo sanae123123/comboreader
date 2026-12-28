@@ -83,11 +83,18 @@ public final class RuntimeMixinEngine {
 
     public static final class Result {
         public final File patchDex;
+        /** 至少有一处真正改写的 bundle。 */
         public final Set<String> appliedIds;
+        /**
+         * 引擎成功读入并尝试处理过的 bundle。目标类/注入点不存在的 bundle 也会在这里；
+         * 宿主据此认定它已经处理过，不再反复要求重启。
+         */
+        public final Set<String> processedIds;
 
-        Result(File patchDex, Set<String> appliedIds) {
+        Result(File patchDex, Set<String> appliedIds, Set<String> processedIds) {
             this.patchDex = patchDex;
             this.appliedIds = appliedIds;
+            this.processedIds = processedIds;
         }
     }
 
@@ -111,10 +118,13 @@ public final class RuntimeMixinEngine {
             List<Bundle> sorted = new ArrayList<>(bundles);
             Collections.sort(sorted, (a, b) -> Integer.compare(b.priority, a.priority));
 
+            Set<String> appliedIds = new LinkedHashSet<>();
+            Set<String> processedIds = new LinkedHashSet<>();
             List<MixinDef> defs = new ArrayList<>();
             for (Bundle bundle : sorted) {
                 try {
                     DexBackedDexFile dex = DexFileFactory.loadDexFile(new File(bundle.dexPath), null);
+                    processedIds.add(bundle.id);
                     for (ClassDef cls : dex.getClasses()) {
                         MixinDef def = readMixin(cls);
                         if (def != null) {
@@ -128,7 +138,7 @@ public final class RuntimeMixinEngine {
             }
             if (defs.isEmpty()) {
                 System.out.println(TAG + " mixin 里没有 @Mixin 类");
-                return null;
+                return new Result(null, appliedIds, processedIds);
             }
 
             Map<String, List<MixinDef>> byTarget = new LinkedHashMap<>();
@@ -139,10 +149,9 @@ public final class RuntimeMixinEngine {
             Found found = findTargets(byTarget.keySet(), staticPatchDexes, sourceDir, splitSourceDirs);
             if (found.classes.isEmpty()) {
                 System.out.println(TAG + " 没有找到任何目标类");
-                return null;
+                return new Result(null, appliedIds, processedIds);
             }
 
-            Set<String> appliedIds = new LinkedHashSet<>();
             List<ImmutableClassDef> patchedClasses = new ArrayList<>();
             for (Map.Entry<String, List<MixinDef>> entry : byTarget.entrySet()) {
                 ClassDef target = found.classes.get(entry.getKey());
@@ -151,13 +160,16 @@ public final class RuntimeMixinEngine {
                     continue;
                 }
                 try {
-                    patchedClasses.add(transform(target, entry.getValue(), appliedIds));
+                    ImmutableClassDef patched = transform(target, entry.getValue(), appliedIds);
+                    if (patched != null) {
+                        patchedClasses.add(patched);
+                    }
                 } catch (Throwable t) {
                     System.out.println(TAG + " 改写失败 " + entry.getKey() + ": " + t);
                 }
             }
             if (patchedClasses.isEmpty()) {
-                return new Result(null, appliedIds);
+                return new Result(null, appliedIds, processedIds);
             }
 
             Opcodes opcodes = found.opcodes;
@@ -180,8 +192,9 @@ public final class RuntimeMixinEngine {
                 out.write(data);
             }
             System.out.println(TAG + " runtime patch 已生成: " + patchedClasses.size()
-                    + " 个类, " + data.length + " 字节, 生效 bundle=" + appliedIds);
-            return new Result(outFile, appliedIds);
+                    + " 个类, " + data.length + " 字节, 生效 bundle=" + appliedIds
+                    + ", 已处理 bundle=" + processedIds);
+            return new Result(outFile, appliedIds, processedIds);
         } catch (Throwable t) {
             System.out.println(TAG + " 运行期 mixin 失败: " + t);
             t.printStackTrace();
@@ -207,10 +220,13 @@ public final class RuntimeMixinEngine {
             List<Bundle> sorted = new ArrayList<>(bundles);
             Collections.sort(sorted, (a, b) -> Integer.compare(b.priority, a.priority));
 
+            Set<String> appliedIds = new LinkedHashSet<>();
+            Set<String> processedIds = new LinkedHashSet<>();
             List<MixinDef> defs = new ArrayList<>();
             for (Bundle bundle : sorted) {
                 try {
                     DexBackedDexFile dex = DexFileFactory.loadDexFile(new File(bundle.dexPath), null);
+                    processedIds.add(bundle.id);
                     for (ClassDef cls : dex.getClasses()) {
                         MixinDef def = readMixin(cls);
                         if (def != null) {
@@ -223,7 +239,7 @@ public final class RuntimeMixinEngine {
                 }
             }
             if (defs.isEmpty()) {
-                return null;
+                return new Result(null, appliedIds, processedIds);
             }
 
             Map<String, List<MixinDef>> byTarget = new LinkedHashMap<>();
@@ -234,10 +250,9 @@ public final class RuntimeMixinEngine {
             Found found = findTargets(byTarget.keySet(), Collections.<File>emptyList(), targetApkPath, null);
             if (found.classes.isEmpty()) {
                 System.out.println(TAG + " 插件补丁没有命中目标类: " + targetApkPath);
-                return null;
+                return new Result(null, appliedIds, processedIds);
             }
 
-            Set<String> appliedIds = new LinkedHashSet<>();
             List<ImmutableClassDef> patchedClasses = new ArrayList<>();
             for (Map.Entry<String, List<MixinDef>> entry : byTarget.entrySet()) {
                 ClassDef target = found.classes.get(entry.getKey());
@@ -246,13 +261,17 @@ public final class RuntimeMixinEngine {
                     continue;
                 }
                 try {
-                    patchedClasses.add(transform(target, entry.getValue(), appliedIds));
+                    ImmutableClassDef patched = transform(target, entry.getValue(), appliedIds);
+                    if (patched != null) {
+                        patchedClasses.add(patched);
+                    }
                 } catch (Throwable t) {
                     System.out.println(TAG + " 插件类改写失败 " + entry.getKey() + ": " + t);
                 }
             }
             if (patchedClasses.isEmpty()) {
-                return new Result(null, appliedIds);
+                System.out.println(TAG + " 插件补丁没有任何注入点命中: " + targetApkPath);
+                return new Result(null, appliedIds, processedIds);
             }
 
             Opcodes opcodes = found.opcodes;
@@ -282,7 +301,7 @@ public final class RuntimeMixinEngine {
             System.out.println(TAG + " 插件补丁已生成: " + targetApkPath
                     + " -> " + outFile + " (" + patchedClasses.size() + " 个类, "
                     + data.length + " 字节, 生效 bundle=" + appliedIds + ")");
-            return new Result(outFile, appliedIds);
+            return new Result(outFile, appliedIds, processedIds);
         } catch (Throwable t) {
             System.out.println(TAG + " 生成插件补丁失败: " + targetApkPath + ": " + t);
             t.printStackTrace();
@@ -441,6 +460,7 @@ public final class RuntimeMixinEngine {
         for (Method method : target.getMethods()) {
             originalMethods.put(methodKey(method), method);
         }
+        boolean changed = false;
 
         List<Field> fields = new ArrayList<>();
         Set<String> fieldNames = new HashSet<>();
@@ -467,6 +487,7 @@ public final class RuntimeMixinEngine {
                         field.getInitialValue(),
                         Collections.<Annotation>emptySet(),
                         field.getHiddenApiRestrictions()));
+                changed = true;
                 appliedIds.add(def.sourceId);
             }
             for (Method method : def.extraMethods) {
@@ -476,6 +497,7 @@ public final class RuntimeMixinEngine {
                     continue;
                 }
                 addedMethods.put(key, toTargetMethod(targetType, method));
+                changed = true;
                 appliedIds.add(def.sourceId);
             }
         }
@@ -487,11 +509,6 @@ public final class RuntimeMixinEngine {
                     System.out.println(TAG + " @Inject 回调必须是 static void: " + callback.getName());
                     continue;
                 }
-                String cbKey = methodKey(callback);
-                if (!originalMethods.containsKey(cbKey) && !addedMethods.containsKey(cbKey)) {
-                    addedMethods.put(cbKey, toTargetMethod(targetType, callback));
-                    appliedIds.add(def.sourceId);
-                }
                 String targetKey = inject.method + inject.desc;
                 Method targetMethod = originalMethods.get(targetKey);
                 if (targetMethod == null || targetMethod.getImplementation() == null) {
@@ -500,13 +517,24 @@ public final class RuntimeMixinEngine {
                     continue;
                 }
                 try {
+                    BuilderInstruction insn = buildInvoke(
+                            targetType,
+                            targetMethod,
+                            callback,
+                            targetMethod.getImplementation().getRegisterCount());
+                    String cbKey = methodKey(callback);
+                    if (!originalMethods.containsKey(cbKey) && !addedMethods.containsKey(cbKey)) {
+                        addedMethods.put(cbKey, toTargetMethod(targetType, callback));
+                        changed = true;
+                        appliedIds.add(def.sourceId);
+                    }
                     MutableMethodImplementation impl = modified.get(targetKey);
                     if (impl == null) {
                         impl = new MutableMethodImplementation(targetMethod.getImplementation());
                         modified.put(targetKey, impl);
                     }
-                    BuilderInstruction insn = buildInvoke(targetType, targetMethod, callback, impl.getRegisterCount());
                     impl.addInstruction(0, insn);
+                    changed = true;
                     appliedIds.add(def.sourceId);
                     System.out.println(TAG + " inject " + callback.getName() + " -> "
                             + targetType + "." + inject.method + inject.desc);
@@ -526,11 +554,21 @@ public final class RuntimeMixinEngine {
                     System.out.println(TAG + " @Overwrite 方法没有实现: " + overwrite.methodSource.getName());
                     continue;
                 }
-                modified.put(targetKey, new MutableMethodImplementation(overwrite.methodSource.getImplementation()));
-                appliedIds.add(def.sourceId);
-                System.out.println(TAG + " overwrite " + overwrite.methodSource.getName() + " -> "
-                        + targetType + "." + overwrite.method + overwrite.desc);
+                try {
+                    modified.put(targetKey, new MutableMethodImplementation(overwrite.methodSource.getImplementation()));
+                    changed = true;
+                    appliedIds.add(def.sourceId);
+                    System.out.println(TAG + " overwrite " + overwrite.methodSource.getName() + " -> "
+                            + targetType + "." + overwrite.method + overwrite.desc);
+                } catch (Throwable t) {
+                    System.out.println(TAG + " 覆盖失败 " + overwrite.method + ": " + t);
+                }
             }
+        }
+
+        if (!changed) {
+            System.out.println(TAG + " 目标类没有任何可用注入点，跳过: " + targetType);
+            return null;
         }
 
         List<Method> methods = new ArrayList<>();

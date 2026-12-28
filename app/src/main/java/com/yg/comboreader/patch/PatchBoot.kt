@@ -3,6 +3,7 @@ package com.yg.comboreader.patch
 import android.content.pm.ApplicationInfo
 import android.util.Log
 import com.yg.comboreader.BuildConfig
+import com.yg.comboreader.patch.api.PatchSettings
 import dalvik.system.DexClassLoader
 import org.json.JSONArray
 import org.json.JSONObject
@@ -25,7 +26,8 @@ import java.security.MessageDigest
  *     { "id": "demo", "dex": "patch-demo.dex", "sha256": "…", "priority": 100, "enabled": true }
  *   ]
  * }
- * hostId 与宿主 manifest 里的 HOST_ID meta-data 对齐（补丁只对匹配的宿主版本生效）。
+ * hostId 与宿主 manifest 里的 HOST_ID meta-data 对齐。运行时 mixin 默认允许跨版本
+ * 逐个注入点尝试（见 PatchSettings），静态补丁 dex 仍要求 hostId 严格匹配。
  *
  * 补丁是「运行时数据」：宿主启动之后可以下载/替换这个目录里的文件，下次进程启动生效。
  */
@@ -96,7 +98,13 @@ internal object PatchBoot {
             null
         }
         if (result != null) {
-            writeAppliedState(appliedFile, hostId, bundles, result.appliedIds)
+            writeAppliedState(
+                appliedFile,
+                hostId,
+                bundles,
+                result.appliedIds,
+                result.processedIds,
+            )
         }
         val runtimePatch = result?.patchDex
         if (items.isEmpty() && runtimePatch == null) {
@@ -130,7 +138,9 @@ internal object PatchBoot {
 
     /**
      * 读 files/mixins 里的 mixin 包。
-     * - 有 manifest.json：只认清单里 enabled 且 sha 对得上的条目（hostId 不符则整个跳过）；
+     * - 有 manifest.json：只认清单里 enabled 且 sha 对得上的条目；
+     *   hostId 不符时默认仍尝试应用，由引擎逐个目标类/注入点跳过不匹配项，
+     *   只有关闭了 [PatchSettings.allowHostMismatch] 才整批跳过；
      * - 没有 manifest.json：老式兼容，目录里所有 *.dex 都算一个包。
      */
     private fun loadMixinBundles(dir: File, hostId: String?): List<RuntimeMixinEngine.Bundle> {
@@ -143,8 +153,14 @@ internal object PatchBoot {
                 val root = JSONObject(manifestFile.readText())
                 val expect = root.optString("hostId", "")
                 if (hostId.isNullOrEmpty() || expect != hostId) {
-                    Log.w(TAG, "mixin 清单 hostId 不匹配，跳过：$expect vs $hostId")
-                    return emptyList()
+                    val allowMismatch = dir.parentFile?.let {
+                        PatchSettings.allowHostMismatch(it)
+                    } ?: true
+                    if (!allowMismatch) {
+                        Log.w(TAG, "mixin 清单 hostId 不匹配且未开启兼容尝试，跳过：$expect vs $hostId")
+                        return emptyList()
+                    }
+                    Log.w(TAG, "mixin 清单 hostId 不匹配，继续逐个尝试注入点：$expect vs $hostId")
                 }
                 val arr = root.optJSONArray("entries") ?: return emptyList()
                 val bundles = ArrayList<RuntimeMixinEngine.Bundle>()
@@ -191,12 +207,18 @@ internal object PatchBoot {
         }
     }
 
-    /** 把本次启动实际生效的 mixin 包写成 files/mixins/applied.json，供插件查询状态。 */
+    /**
+     * 把本次启动处理过的 mixin 包写成 files/mixins/applied.json，供插件查询状态。
+     *
+     * [processedIds] 表示引擎已经读入并尝试过的包；其中完全没有注入点命中的包也会记录，
+     * 避免插件反复要求重启。`applied` 字段标明这个包是否至少有一处真正生效。
+     */
     private fun writeAppliedState(
         file: File,
         hostId: String?,
         bundles: List<RuntimeMixinEngine.Bundle>,
         appliedIds: Set<String>,
+        processedIds: Set<String>,
     ) {
         if (hostId.isNullOrEmpty()) {
             file.delete()
@@ -205,13 +227,14 @@ internal object PatchBoot {
         try {
             val entries = JSONArray()
             for (bundle in bundles) {
-                if (!appliedIds.contains(bundle.id)) continue
+                if (!processedIds.contains(bundle.id)) continue
                 val obj = JSONObject()
                 obj.put("id", bundle.id)
                 obj.put("pluginVersion", bundle.pluginVersion)
                 obj.put("pluginVersionCode", bundle.pluginVersionCode)
                 obj.put("dex", File(bundle.dexPath).name)
                 obj.put("sha256", bundle.sha256)
+                obj.put("applied", appliedIds.contains(bundle.id))
                 entries.put(obj)
             }
             val root = JSONObject().put("hostId", hostId).put("entries", entries)

@@ -40,6 +40,7 @@ import java.util.zip.ZipFile
  *   PENDING_RESTART         已注册且版本匹配，等下次重启生效
  *   REGISTERED_NEXT_RESTART 本次刚注册，等下次重启生效
  *   NO_MIXIN                插件 APK 里没有 @Mixin 类，也没有 assets/mixin.dex（如之前有登记，会被移除）
+ *   SKIPPED_NO_TARGET       引擎已处理，但没有一个目标类/注入点命中；逐项跳过，不再要求重启
  *   NO_HOST_ID / REGISTER_FAILED
  */
 object PatchHost {
@@ -105,7 +106,7 @@ object PatchHost {
 
         val mixinBytes = readPluginMixin(pluginApkPath)
         val manifestFile = File(dir, "manifest.json")
-        val manifest = readOrResetManifest(manifestFile, hostId)
+        val manifest = readOrResetManifest(manifestFile, app.filesDir, hostId)
 
         if (mixinBytes == null) {
             if (removeManifestEntry(manifest, pluginId, dir, manifestFile)) {
@@ -124,9 +125,18 @@ object PatchHost {
             entry.optString("sha256") == sha
 
         if (manifestMatches) {
-            if (isApplied(dir, hostId, pluginId, pluginVersion, pluginVersionCode, sha)) {
-                restartRequiredPlugins.remove(pluginId)
-                return "APPLIED"
+            when (val applied = appliedResult(dir, hostId, pluginId, pluginVersion, pluginVersionCode, sha)) {
+                true -> {
+                    restartRequiredPlugins.remove(pluginId)
+                    return "APPLIED"
+                }
+                false -> {
+                    // 引擎处理过这个包，但目标类/注入点一个都没命中；已经按 Fabric 式逐个跳过，
+                    // 不要再让它反复触发重启。
+                    restartRequiredPlugins.remove(pluginId)
+                    return "SKIPPED_NO_TARGET"
+                }
+                null -> Unit
             }
             restartRequiredPlugins.add(pluginId)
             return "PENDING_RESTART"
@@ -322,11 +332,17 @@ object PatchHost {
             emptySet()
         }
 
-    private fun readOrResetManifest(file: File, hostId: String): JSONObject {
+    private fun readOrResetManifest(file: File, filesDir: File, hostId: String): JSONObject {
         if (file.isFile) {
             try {
                 val root = JSONObject(file.readText())
                 if (root.optString("hostId", "") == hostId) {
+                    return root
+                }
+                if (PatchSettings.allowHostMismatch(filesDir)) {
+                    // 保留旧条目，交给启动阶段的引擎在新宿主上逐个注入点尝试。
+                    // 清单里的 hostId 不改写：关闭兼容尝试后仍能按旧版本语义整批跳过。
+                    Log.i(TAG, "mixin 清单 hostId 变化，保留旧条目继续尝试：${root.optString("hostId")} -> $hostId")
                     return root
                 }
                 Log.i(TAG, "mixin 清单 hostId 变化，重置清单")
@@ -405,24 +421,28 @@ object PatchHost {
         return removed
     }
 
-    private fun isApplied(
+    /**
+     * 读 applied.json 中这个插件 mixin 的处理结果。
+     * true=至少一处注入生效；false=处理过但没有命中；null=没有记录（需要重启应用）。
+     */
+    private fun appliedResult(
         dir: File,
         hostId: String,
         pluginId: String,
         pluginVersion: String,
         pluginVersionCode: Long,
         sha: String,
-    ): Boolean {
+    ): Boolean? {
         val file = File(dir, "applied.json")
         if (!file.isFile) {
-            return false
+            return null
         }
         return try {
             val root = JSONObject(file.readText())
             if (root.optString("hostId", "") != hostId) {
-                return false
+                return null
             }
-            val entries = root.optJSONArray("entries") ?: return false
+            val entries = root.optJSONArray("entries") ?: return null
             for (i in 0 until entries.length()) {
                 val obj = entries.optJSONObject(i) ?: continue
                 if (obj.optString("id") == pluginId &&
@@ -430,13 +450,13 @@ object PatchHost {
                     obj.optLong("pluginVersionCode", 0L) == pluginVersionCode &&
                     obj.optString("sha256") == sha
                 ) {
-                    return true
+                    return obj.optBoolean("applied", true)
                 }
             }
-            false
+            null
         } catch (t: Throwable) {
             Log.w(TAG, "读 applied.json 失败", t)
-            false
+            null
         }
     }
 
