@@ -7,12 +7,13 @@
 | 模块 | 作用 |
 | --- | --- |
 | `:app` | 宿主。**不含任何界面代码**，负责装插件、装配共享类 |
-| `:ui-api` | 共享 UI 契约：`PageScaffold`、`PageTopBar`、`ScreenProvider`、`ReaderProvider`、`ShelfSyncProvider` |
+| `:ui-api` | 共享 UI 契约：`PageScaffold`、`PageTopBar`、`ScreenProvider`、`ReaderProvider`、`ShelfSyncProvider`、设置面板入口图标 |
 | `:tts-api` | 共享语音契约：`TtsEngine`、`TtsEngineRegistry`、`TtsConfigStore` |
 | `:book-api` | 书库与解析契约：`BookFormatParser` / `BookFormatRegistry`、`BookContent` 门面、`ReaderStyle`、内置 `NanoHTTPD` 服务 |
 | `:patch-api` | 插件 mixin 注册、运行时 mixin 引擎、插件间补丁与宿主自重启接口 |
 | `:capability-api` | 插件能力声明、依赖解析与按序加载 |
 | `:mixin-api` | 插件 mixin 注解（`@Mixin` / `@Inject` / `@Overwrite`） |
+| `:update-api` | 插件独立更新的宿主版本记录（`PluginUpdateStore`），宿主和检查更新插件共用 |
 | `:plugins:main-ui` | 主页 / 书架 / 收藏 / 设置四栏 + 书籍详情 |
 | `:plugins:format-parser` | 内置格式解析器：一个插件同时负责 epub 和 txt 的元数据、章节、正文片段与样式、资源读取 |
 | `:plugins:reader` | 阅读器：WebView 渲染，分页逻辑在页面脚本里 |
@@ -20,6 +21,7 @@
 | `:plugins:patch-manager` | 插件补丁管理：最先加载，支持插件间 mixin 与宿主补丁 |
 | `:plugins:debug` | 调试：运行时动态 mixin 测试插件，默认停用；启用后提供调试面板 |
 | `:plugins:sync` | 书架同步：通过 WebDAV / FTP / SFTP 在设备之间同步书籍文件、封面、阅读进度、收藏、阅读设置和朗读断点；同步时在通知栏显示进度；在设置首页注册「书架同步」面板 |
+| `:plugins:update` | 检查更新：读取 GitHub 最新 Release 的 `plugin-updates.json`，宿主和每个插件都是独立 APK；只需要更新某个插件时不用下载宿主大包 |
 
 ## 插件能力与依赖
 
@@ -42,10 +44,11 @@
 - `qwen-tp`：提供 `tts.engine`、`tts.engine.qwen`
 - `debug`（显示名「调试」）：提供 `debug.tools`，`loadPriority=500`，默认停用
 - `sync`（显示名「书架同步」）：提供 `sync`，在设置首页注册「书架同步」面板
+- `update`（显示名「检查更新」）：提供 `update.checker`，在设置首页注册「检查更新」面板
 
 宿主在启动、安装或手动启动插件时通过 `PluginCapabilityManager`（`:capability-api`）读取声明、解析依赖，再按「提供者先于消费者」的顺序逐个调用 `PluginManager.launchPlugin`。缺少硬依赖的插件不会加载，原因写入日志并显示在插件管理页；停止唯一提供者前也会检查是否还有已加载的硬依赖方。
 
-内置插件（debug assets）只在**没安装**或 **assets 里的 APK 与已安装 APK 的 SHA-256 不同**时覆盖安装；内容相同直接跳过，也不会改动用户设置的启用 / 停用状态。插件加载仍然每次冷启动做一遍（进程内实例不跨进程存活）。
+内置插件（debug assets）只在**没安装**或 **assets 里的 APK 与已安装 APK 的 SHA-256 不同**时覆盖安装；内容相同直接跳过，也不会改动用户设置的启用 / 停用状态。如果某个插件是在当前宿主版本下从 Release 单独更新（或手动装的）的，宿主会在 `files/plugin-updates.json` 里记一笔；宿主版本没变时，启动同步会保留这个插件，等宿主升级后恢复由 assets 接管。插件加载仍然每次冷启动做一遍（进程内实例不跨进程存活）。
 
 `patch-manager` 和 `main-ui` 的 mixin 类直接编在各自插件的 `classes.dex` 里。插件 `onLoad` 调 `PatchHost.ensure` 时，宿主从插件 APK 的 `classes*.dex` 中提取带 `@Mixin` 的类，重新打成补丁 dex 放进 `files/mixins`（旧的 `assets/mixin.dex` 仍兼容）。下一次启动时，`patch-manager` 的 mixin 织入 `com.combo.core.runtime.lifecycle.PluginLifecycleManager.instantiatePlugin`，在插件入口类加载前通过 `PluginPatchHooks` 通知补丁管理插件。
 
@@ -111,7 +114,7 @@ Kotlin 通过 `BookFormatRegistry` 找到对应格式的解析器插件（内置
 
 分类拆成二级页：**朗读**（引擎音色、密钥、试听）、**插件管理**（逐个插件启动／停止，带依赖警告）、**安装插件**、**关于**。
 
-插件还可以在设置首页注册扩展面板（`SettingsPanelRegistry`，如「调试面板」「书架同步」），插件停用后入口自动消失。
+插件还可以在设置首页注册扩展面板（`SettingsPanelRegistry`，如「调试面板」「书架同步」「检查更新」），插件停用后入口自动消失。面板同时实现可选接口 `SettingsPanelIconProvider` 就能给入口指定图标（`SettingsPanelIcons.update` / `.sync` / `.debug`）；没实现的旧插件继续用默认的扳手图标。图标是 24dp 单色矢量图，颜色跟着设置首页统一着色，不使用插件 APK 里的彩色方图。
 
 ## 书架同步
 
@@ -130,10 +133,36 @@ Kotlin 通过 `BookFormatRegistry` 找到对应格式的解析器插件（内置
 - 首次同步会把本机全部书文件上传；别台设备缺的书会下载，封面也一起传。远端清单里缺条目而没有墓碑时不删本地，只当作清单缺项重新上传，避免清单丢失时误删书。
 - 配置与同步状态分别在 `combo_sync_settings` / `combo_sync_state` 偏好里；多目标存成 `targets` JSON 数组，旧版单目标字段会在第一次读取时自动迁成第一个目标；书的哈希按路径 + 大小 + 修改时间缓存，避免每次同步重算。
 
-## 构建
+## 检查更新与插件级发布
+
+`update` 插件在设置首页注册「检查更新」面板，直接请求 `https://github.com/<owner>/<repo>/releases/latest/download/plugin-updates.json`，再按清单里的 tag 拼出各附件地址。这条下载链路不经过 GitHub REST API，不会撞上匿名 API 每小时 60 次的限流，也不需要 token：
+
+- 清单列出宿主和每个插件的 `versionCode` / `versionName`、附件名、大小和 SHA-256。宿主和插件都按 `versionCode` 判断有没有新版，SHA-256 只用于下载校验。**发布时只有改动过的插件才需要上调 `plugins/<模块>/src/main/AndroidManifest.xml` 里的 `versionCode` / `versionName`**；没改的插件保持原版本，不会让所有设备都提示更新。
+- 应用每次冷启动后会自动检查一次（每个进程一次）：宿主或已安装插件有更高 `versionCode` 时弹窗提示，点「查看更新」会切到设置页并打开「检查更新」面板，点「稍后」本次进程不再弹。未安装的插件不在启动弹窗里提醒，只显示在面板里；自动检查失败时安静跳过，面板里手动检查才会给出错误。
+- 发现某个插件有新版本时，只下载这个插件自己的 APK，交给 `PluginManager.installerManager.installPlugin(..., forceOverwrite = true)` 覆盖安装。安装完成后提示重启，重启后加载新版本；不会下载宿主大包。插件未安装时也会显示为可安装。
+- 宿主更新仍需要下载宿主 APK：写到 `files/updates`，用 `FileProvider` 交给系统安装器，宿主清单声明了 `REQUEST_INSTALL_PACKAGES`。下载后校验包名、`versionCode` 和 SHA-256。
+- 插件更新/手动安装会写 `files/plugin-updates.json`（`PluginUpdateStore`）。同一宿主版本下，启动时的内置插件同步会跳过这些插件，避免被 assets 里的旧版本盖回去；宿主升级后自动交还给内置插件。
+- Release 附件上传由 `tools/prepare_release.py` 和 `tools/publish_release.mjs` 完成，App 不保存任何 GitHub token。
+
+## 构建与发布
 
 ```bash
 ./gradlew :app:assembleDebug
 ```
 
 插件用 `aar2apk` 打成 APK 后由宿主在运行时用 `DexClassLoader` 装载，只出 debug 包。
+
+发布 GitHub Release 时同时上传宿主和每个插件：
+
+```bash
+# 1) 上调改动过的插件版本（见上一节），然后构建
+./gradlew :app:assembleDebug
+
+# 2) 整理发布目录：宿主 APK + 每个插件 APK + plugin-updates.json
+python3 tools/prepare_release.py --tag v0.2.3
+
+# 3) 创建/更新 Release 并上传全部附件（同名旧附件会先删掉再传）
+GITHUB_TOKEN=... node tools/publish_release.mjs --staging dist/release/v0.2.3
+```
+
+发布前先提交代码并给当前提交打 tag（例如 `git tag v0.2.3 && git push origin main --tags`），保证 Release 的 tag 和附件来自同一个提交。`publish_release.mjs` 也可以用 `--body-file release-notes.md` 指定 Release 正文；不指定时会自动生成包含全部插件附件的说明。发布目录里必须同时有宿主、全部插件的 APK 和 `plugin-updates.json`，脚本会在上传前逐个核对大小与 SHA-256。

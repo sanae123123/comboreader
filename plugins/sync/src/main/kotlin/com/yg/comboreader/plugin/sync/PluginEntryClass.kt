@@ -12,6 +12,8 @@ import com.combo.core.utils.startPluginService
 import com.yg.comboreader.ui.api.HostUiContext
 import com.yg.comboreader.ui.api.ShelfSyncProvider
 import com.yg.comboreader.ui.api.ShelfSyncRegistry
+import com.yg.comboreader.ui.api.SettingsPanelIconProvider
+import com.yg.comboreader.ui.api.SettingsPanelIcons
 import com.yg.comboreader.ui.api.SettingsPanelProvider
 import com.yg.comboreader.ui.api.SettingsPanelRegistry
 import org.koin.core.module.Module
@@ -35,11 +37,12 @@ class PluginEntryClass : IPluginEntryClass {
         e.onSyncStart = {
             app.startPluginService(SyncService::class.java, instanceId = SyncService.INSTANCE_ID)
         }
-        val provider = object : SettingsPanelProvider {
+        val provider = object : SettingsPanelProvider, SettingsPanelIconProvider {
             override val id: String = "sync.panel"
             override val title: String = "书架同步"
             override val subtitle: String = "WebDAV / FTP / SFTP 跨设备同步书籍、进度、收藏、阅读设置和朗读断点"
             override val priority: Int = 90
+            override val icon = SettingsPanelIcons.sync
 
             @Composable
             override fun Content(host: HostUiContext, onBack: () -> Unit) {

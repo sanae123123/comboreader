@@ -44,6 +44,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -59,8 +60,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.yg.comboreader.book.api.Book
 import com.yg.comboreader.book.api.BookLibrary
+import com.yg.comboreader.ui.api.HostUiContext
 import com.yg.comboreader.ui.api.ReaderRegistry
+import com.yg.comboreader.ui.api.SettingsPanelRequests
 import com.yg.comboreader.ui.api.ShelfSyncRegistry
+import com.yg.comboreader.ui.api.StartupOverlayRegistry
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import kotlin.math.abs
@@ -116,6 +120,18 @@ fun MainScreen() {
     }
     val stateHolder = rememberSaveableStateHolder()
 
+    val startupOverlays by StartupOverlayRegistry.flow.collectAsState()
+    val panelRequest by SettingsPanelRequests.panelId.collectAsState()
+    // 启动后的更新弹窗等插件入口想直接打开设置里的某个面板：切到设置页、关掉正文叠层，
+    // 把面板 id 交给设置页，最后把这次请求消费掉。
+    LaunchedEffect(panelRequest) {
+        val id = panelRequest ?: return@LaunchedEffect
+        settingsRequest = id
+        overlay = Overlay.None
+        pagerState.animateScrollToPage(PagerTab.Settings.ordinal)
+        SettingsPanelRequests.consume(id)
+    }
+
     LaunchedEffect(Unit) { BookLibrary.ensureLoaded(context) }
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -163,6 +179,9 @@ fun MainScreen() {
     val readers by ReaderRegistry.flow.collectAsState()
     // 同步插件的配没配置、能不能触发同步，也从注册表拿
     val syncProviders by ShelfSyncRegistry.flow.collectAsState()
+    val overlayHost = remember(context) {
+        HostUiContext(appContext = context.applicationContext)
+    }
 
     Box(modifier = Modifier.fillMaxSize()) {
         PicaBackdrop()
@@ -343,6 +362,12 @@ fun MainScreen() {
                         }
                     }
                 }
+            }
+        }
+        // 插件自己决定要不要画启动叠层；没有内容时这里什么都不占。
+        startupOverlays.forEach { provider ->
+            key(provider.id) {
+                provider.Overlay(overlayHost)
             }
         }
     }

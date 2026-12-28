@@ -9,8 +9,8 @@ plugins {
 }
 
 // 补丁清单按「版本名#版本号」绑定宿主；改版本时这里和清单要一起走。
-val appVersionName = "0.2.2"
-val appVersionCode = 4
+val appVersionName = "0.2.3"
+val appVersionCode = 5
 
 android {
     namespace = "com.yg.comboreader"
@@ -98,6 +98,7 @@ dependencies {
     implementation(project(":patch-api"))
     implementation(project(":capability-api"))
     implementation(project(":mixin-api"))
+    implementation(project(":update-api"))
     implementation(libs.compose.runtime)
     implementation(libs.compose.ui)
     implementation(libs.compose.foundation)

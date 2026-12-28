@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools"
+    package="com.yg.comboreader.plugin.update"
+    android:versionCode="1"
+    android:versionName="1.0.0">
+
+    <uses-permission android:name="android.permission.INTERNET" />
+
+    <application
+        android:label="检查更新"
+        android:icon="@drawable/plugin_icon"
+        tools:ignore="MissingApplicationIcon">
+
+        <meta-data
+            android:name="plugin.entryClass"
+            android:value="com.yg.comboreader.plugin.update.PluginEntryClass" />
+
+        <meta-data
+            android:name="plugin.description"
+            android:value="检查 GitHub Release 里的宿主和插件更新。插件单独下载、单独安装，只需要更新某个插件时不用重下整个宿主安装包。" />
+
+        <meta-data
+            android:name="plugin.provides"
+            android:value="update.checker" />
+    </application>
+</manifest>

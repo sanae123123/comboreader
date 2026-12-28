@@ -34,6 +34,8 @@ import com.yg.comboreader.patch.api.PluginPatchRuntime
 import com.yg.comboreader.ui.api.HostUiContext
 import com.yg.comboreader.ui.api.PageScaffold
 import com.yg.comboreader.ui.api.PageTopBar
+import com.yg.comboreader.ui.api.SettingsPanelIconProvider
+import com.yg.comboreader.ui.api.SettingsPanelIcons
 import com.yg.comboreader.ui.api.SettingsPanelProvider
 import com.yg.comboreader.ui.api.SettingsPanelRegistry
 import org.koin.core.module.Module
@@ -56,11 +58,12 @@ class PluginEntryClass : IPluginEntryClass {
     @Volatile
     private var mixinState: String = "未注册"
 
-    private val panel = object : SettingsPanelProvider {
+    private val panel = object : SettingsPanelProvider, SettingsPanelIconProvider {
         override val id: String = "debug.panel"
         override val title: String = "调试面板"
         override val subtitle: String = "运行时动态 mixin 测试与补丁状态"
         override val priority: Int = 100
+        override val icon = SettingsPanelIcons.debug
 
         @Composable
         override fun Content(host: HostUiContext, onBack: () -> Unit) {

@@ -1,6 +1,7 @@
 package com.yg.comboreader.ui.api
 
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.graphics.vector.ImageVector
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -28,6 +29,16 @@ interface SettingsPanelProvider {
 
     @Composable
     fun Content(host: HostUiContext, onBack: () -> Unit)
+}
+
+/**
+ * 可选接口：给设置面板的入口指定一个单色图标。
+ *
+ * 单独拆接口是为了不改变 [SettingsPanelProvider] 的二进制签名：旧的插件仍按原样加载，
+ * 没实现这个接口时设置页用默认图标兜底；新插件实现它就能显示自己的图标。
+ */
+interface SettingsPanelIconProvider {
+    val icon: ImageVector
 }
 
 object SettingsPanelRegistry {

@@ -1,5 +1,6 @@
 # 构建产物
 build/
+dist/
 app/build/
 */build/
 */*/build/
@@ -9,6 +10,8 @@ app/build/
 captures/
 *.apk
 *.aab
+__pycache__/
+*.pyc
 
 # 本机配置与密钥
 local.properties

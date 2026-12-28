@@ -35,6 +35,7 @@ dependencies {
     compileOnly(project(":book-api"))
     compileOnly(project(":tts-api"))
     compileOnly(project(":ui-api"))
+    compileOnly(project(":update-api"))
     compileOnly(project(":patch-api"))
     compileOnly(project(":capability-api"))
     compileOnly(project(":mixin-api"))

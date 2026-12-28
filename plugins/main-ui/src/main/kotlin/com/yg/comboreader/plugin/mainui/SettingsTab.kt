@@ -87,8 +87,10 @@ import com.yg.comboreader.ui.api.HostUiContext
 import com.yg.comboreader.ui.api.PageScaffold
 import com.yg.comboreader.ui.api.PageTopBar
 import com.yg.comboreader.ui.api.PredictiveBackAlertDialog
+import com.yg.comboreader.ui.api.SettingsPanelIconProvider
 import com.yg.comboreader.ui.api.SettingsPanelProvider
 import com.yg.comboreader.ui.api.SettingsPanelRegistry
+import com.yg.comboreader.update.api.PluginUpdateStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -305,7 +307,7 @@ private fun SettingsHome(
                     EntryGroup {
                         panels.forEachIndexed { index, panel ->
                             EntryRow(
-                                icon = Icons.Filled.Build,
+                                icon = (panel as? SettingsPanelIconProvider)?.icon ?: Icons.Filled.Build,
                                 iconTint = MaterialTheme.colorScheme.primary,
                                 title = panel.title,
                                 subtitle = panel.subtitle,
@@ -774,6 +776,18 @@ private fun InstallPage(onBack: () -> Unit) {
             when (val result = PluginManager.installerManager.installPlugin(tmp, true)) {
                 is InstallerManager.InstallResult.Success -> {
                     append("已安装 ${result.pluginInfo.name} ${result.pluginInfo.versionName}")
+                    val installed = result.pluginInfo
+                    val installedSha = runCatching {
+                        File(installed.path).takeIf { it.isFile }?.let(PluginUpdateStore::sha256)
+                    }.getOrNull().orEmpty()
+                    // 手动装的插件也算独立更新：宿主版本没变时，别被 assets 里的旧版盖回去。
+                    PluginUpdateStore.markInstalled(
+                        context = context,
+                        pluginId = installed.id,
+                        versionCode = installed.versionCode,
+                        versionName = installed.versionName,
+                        sha256 = installedSha,
+                    )
                     val report = PluginCapabilityManager.loadEnabled(context)
                     append(
                         "能力依赖装载：新装入 ${report.loaded.size} 个" +

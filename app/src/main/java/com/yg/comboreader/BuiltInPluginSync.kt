@@ -5,6 +5,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import com.combo.core.runtime.PluginManager
 import com.combo.core.runtime.installer.InstallerManager
+import com.yg.comboreader.update.api.PluginUpdateStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -19,6 +20,9 @@ import java.security.MessageDigest
  * 只有这两种情况才覆盖安装：
  * 1. 这个插件还没装；
  * 2. 已安装 APK 和 assets 里的 APK 字节不同（SHA-256 比较）。
+ *
+ * 例外是插件级更新：已经单独从 Release 装过、且宿主版本还没变的插件会跳过覆盖，
+ * 免得旧宿主里的内置 APK 把刚更新的插件盖回去。宿主升级后恢复正常同步。
  *
  * 内容相同直接跳过，插件当前的启用 / 停用状态原样保留。冷启动后面照常由
  * PluginCapabilityManager 把已启用的插件加载进内存 —— 加载和安装是两回事。
@@ -61,6 +65,8 @@ internal object BuiltInPluginSync {
         val skippedNames = ArrayList<String>()
         val failedNames = ArrayList<String>()
         val tmpDir = File(app.cacheDir, "builtin-plugin-sync").apply { mkdirs() }
+        val overrides = PluginUpdateStore.overrides(app)
+        val hostVersion = BuildConfig.VERSION_NAME
 
         for (name in assetNames) {
             val tmp = File(tmpDir, name)
@@ -77,7 +83,19 @@ internal object BuiltInPluginSync {
 
                 val oldFile = installed[pluginId]?.path?.let(::File)
                 if (oldFile != null && oldFile.exists() && sha256(tmp) == sha256(oldFile)) {
+                    if (overrides.containsKey(pluginId)) {
+                        PluginUpdateStore.clear(app, pluginId)
+                    }
                     skippedNames.add(pluginId)
+                    continue
+                }
+
+                val override = overrides[pluginId]
+                if (override != null && override.hostVersion == hostVersion) {
+                    skippedNames.add(pluginId)
+                    Timber.tag(TAG).i(
+                        "保留单独更新的插件：$pluginId（${override.versionName}#${override.versionCode}，宿主 $hostVersion 未变）"
+                    )
                     continue
                 }
 
@@ -85,6 +103,10 @@ internal object BuiltInPluginSync {
                 when (val result = PluginManager.installerManager.installPlugin(tmp, forceOverwrite = true)) {
                     is InstallerManager.InstallResult.Success -> {
                         installedNames.add(pluginId)
+                        if (override != null) {
+                            // 宿主已经升级，这一版内置 APK 接管；记录清掉。
+                            PluginUpdateStore.clear(app, pluginId)
+                        }
                         Timber.tag(TAG).i("内置插件同步: $pluginId（$reason）")
                     }
 
