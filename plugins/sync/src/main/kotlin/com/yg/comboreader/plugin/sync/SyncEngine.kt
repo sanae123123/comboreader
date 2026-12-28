@@ -29,7 +29,9 @@ import kotlin.math.abs
  *  1. 读取所有目标的 shelf.json，取 updatedAt 最新的一个作为基准（主目标）；
  *  2. 本地和主目标按原来的规则做三方合并、文件上传下载、删除墓碑；
  *  3. 把结果镜像到其余目标（缺的书 / 封面补传，墓碑对应的旧文件删掉，再写清单）。
- * 某个目标连不上只记一条失败，其它目标继续；主目标写冲突（WebDAV ETag）会整轮重试。
+ * 某个目标连不上只记一条失败，其它目标继续；只要至少有一个目标完成了这一轮同步，
+ * 整轮就按成功处理（不能因为某个目标长期不可用，就一直把同步报成失败）。
+ * 主目标写冲突（WebDAV ETag）会整轮重试。
  *
  * 远端目录：`shelf.json`、`books/<sha256>.<ext>`、`covers/<sha256>.img`。
  */
@@ -45,8 +47,8 @@ internal class SyncEngine(
     private val _status = MutableStateFlow(SyncStateStore.loadLastStatus(appContext))
     val status: StateFlow<SyncStatus> = _status.asStateFlow()
 
-    private val _testing = MutableStateFlow<String?>(null)
-    val testing: StateFlow<String?> = _testing.asStateFlow()
+    private val _testing = MutableStateFlow(SyncTestingState())
+    val testing: StateFlow<SyncTestingState> = _testing.asStateFlow()
 
     private var closed = false
 
@@ -56,6 +58,14 @@ internal class SyncEngine(
     fun close() {
         closed = true
         scope.cancel()
+    }
+
+    /** 目标配置改过之后，上一次的连接测试结果就不再作数。 */
+    fun invalidateTest(targetId: String) {
+        val current = _testing.value
+        if (current.results.containsKey(targetId)) {
+            _testing.value = current.copy(results = current.results - targetId)
+        }
     }
 
     fun syncNow() {
@@ -68,16 +78,21 @@ internal class SyncEngine(
                 _status.value = SyncStatus.Running("正在检查同步目标…")
                 val config = SyncConfigStore.load(appContext)
                 if (!config.isConfigured) throw IllegalStateException("先在下面配置至少一个同步目标")
-                val summary = withContext(Dispatchers.IO) {
+                val outcome = withContext(Dispatchers.IO) {
                     sync(config) { step ->
                         _status.value = SyncStatus.Running(step.text)
                         SyncNotificationHub.update(runId, step.text, step.percent)
                     }
                 }
                 val now = System.currentTimeMillis()
-                SyncStateStore.saveLastStatus(appContext, true, summary, now)
-                _status.value = SyncStatus.Done(summary, now)
-                SyncNotificationHub.finish(runId, summary, false)
+                val ok = outcome.succeededTargets > 0
+                SyncStateStore.saveLastStatus(appContext, ok, outcome.summary, now)
+                _status.value = if (ok) {
+                    SyncStatus.Done(outcome.summary, now)
+                } else {
+                    SyncStatus.Error(outcome.summary, now)
+                }
+                SyncNotificationHub.finish(runId, outcome.summary, failed = !ok)
             } catch (e: CancellationException) {
                 SyncNotificationHub.finish(runId, "同步已取消", true)
                 throw e
@@ -98,7 +113,7 @@ internal class SyncEngine(
         if (closed) return
         scope.launch {
             if (!mutex.tryLock()) return@launch
-            _testing.value = "正在测试连接…"
+            _testing.value = SyncTestingState(running = true)
             try {
                 val config = SyncConfigStore.load(appContext)
                 val indexed = config.targets.mapIndexedNotNull { index, target ->
@@ -106,8 +121,8 @@ internal class SyncEngine(
                 }
                 if (indexed.isEmpty()) throw IllegalStateException("先填至少一个同步目标的地址和账号")
                 val results = withContext(Dispatchers.IO) {
-                    indexed.map { (index, target) ->
-                        val label = target.displayLabel(index)
+                    val out = LinkedHashMap<String, ConnectionTestResult>()
+                    for ((_, target) in indexed) {
                         var remote: SyncRemote? = null
                         try {
                             remote = SyncRemoteFactory.open(appContext, target)
@@ -123,21 +138,25 @@ internal class SyncEngine(
                             } finally {
                                 probe.delete()
                             }
-                            "$label 连接成功"
+                            out[target.id] = ConnectionTestResult(true, "连接成功")
                         } catch (e: CancellationException) {
                             throw e
                         } catch (t: Throwable) {
-                            "$label 连接失败：${t.brief()}"
+                            out[target.id] = ConnectionTestResult(false, "连接失败：${t.brief()}")
                         } finally {
                             runCatching { remote?.close() }
                         }
                     }
+                    out
                 }
-                _testing.value = results.joinToString("\n")
+                _testing.value = SyncTestingState(results = results)
             } catch (e: CancellationException) {
+                _testing.value = SyncTestingState()
                 throw e
             } catch (t: Throwable) {
-                _testing.value = "连接失败：${t.message ?: t.javaClass.simpleName}"
+                _testing.value = SyncTestingState(
+                    error = "连接测试失败：${t.message?.takeIf { it.isNotBlank() } ?: t.javaClass.simpleName}",
+                )
             } finally {
                 mutex.unlock()
             }
@@ -148,7 +167,7 @@ internal class SyncEngine(
      * 一轮同步。主目标写回清单时如果 ETag 对不上（另一台设备刚好也写了），
      * 重新读所有目标的清单、重新选最新、重新合并，最多试 3 次。
      */
-    private suspend fun sync(config: SyncConfig, notify: (SyncStep) -> Unit): String {
+    private suspend fun sync(config: SyncConfig, notify: (SyncStep) -> Unit): SyncOutcome {
         var attempt = 0
         while (true) {
             try {
@@ -174,7 +193,12 @@ internal class SyncEngine(
         val label: String get() = target.displayLabel(index)
     }
 
-    private suspend fun syncOnce(config: SyncConfig, notify: (SyncStep) -> Unit): String {
+    private data class SyncOutcome(
+        val summary: String,
+        val succeededTargets: Int,
+    )
+
+    private suspend fun syncOnce(config: SyncConfig, notify: (SyncStep) -> Unit): SyncOutcome {
         BookLibrary.ensureLoaded(appContext)
         val indexed = config.targets.mapIndexedNotNull { index, target ->
             if (target.isConfigured) index to target else null
@@ -219,7 +243,7 @@ internal class SyncEngine(
         sessions: List<Session>,
         failures: MutableList<String>,
         notify: (SyncStep) -> Unit,
-    ): String {
+    ): SyncOutcome {
         val client = primary.remote
         val now = System.currentTimeMillis()
         val manifest = primary.manifest
@@ -468,6 +492,8 @@ internal class SyncEngine(
         manifest.updatedAt = now
         val finalJson = manifest.toJson()
         client.putManifest(finalJson, primary.fetched.etag, primary.fetched.text != null)
+        // 主目标清单写成功，这一轮就已经有一个目标真正同步完了
+        var succeededTargets = 1
 
         // 清单写成功后才保存快照和哈希缓存
         SyncStateStore.saveSnapshot(appContext, snapshot)
@@ -512,6 +538,7 @@ internal class SyncEngine(
                 }
                 targetRemote.putManifest(finalJson, null, true)
                 mirrored++
+                succeededTargets++
             } catch (e: CancellationException) {
                 throw e
             } catch (t: Throwable) {
@@ -519,7 +546,15 @@ internal class SyncEngine(
             }
         }
 
-        val settingsParts = syncSettingsAndTts(sessions, localByKey, failures, notify)
+        // 主目标已经写成功，后面的设置同步再出意外也只能算作“有项目未完成”，不能把整轮翻成失败
+        val settingsParts = try {
+            syncSettingsAndTts(sessions, localByKey, failures, notify)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            failures.add("同步阅读设置与朗读断点失败：${t.brief()}")
+            emptyList()
+        }
 
         val parts = ArrayList<String>()
         if (uploaded > 0) parts.add("上传 $uploaded 本")
@@ -531,11 +566,16 @@ internal class SyncEngine(
         if (mirrored > 0) parts.add("更新 $mirrored 个备份目标")
         parts.addAll(settingsParts)
         val baseSummary = if (parts.isEmpty()) {
-            "已是最新（基准：${primary.label}）"
+            "基准：${primary.label} · 已是最新"
         } else {
-            "同步完成（基准：${primary.label}）：" + parts.joinToString("，")
+            "基准：${primary.label} · " + parts.joinToString("，")
         }
-        return if (failures.isEmpty()) baseSummary else "$baseSummary；${failures.size} 项失败：${failures.first()}"
+        val summary = if (failures.isEmpty()) {
+            baseSummary
+        } else {
+            "$baseSummary；另有 ${failures.size} 项未完成：${failures.first()}"
+        }
+        return SyncOutcome(summary = summary, succeededTargets = succeededTargets)
     }
 
     /**

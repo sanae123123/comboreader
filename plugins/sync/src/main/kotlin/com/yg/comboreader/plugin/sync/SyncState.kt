@@ -24,6 +24,22 @@ internal sealed interface SyncStatus {
     data class Error(val message: String, val at: Long) : SyncStatus
 }
 
+/** 单个备份目标的连接测试结果。 */
+internal data class ConnectionTestResult(
+    val ok: Boolean,
+    val message: String,
+)
+
+/**
+ * 连接测试状态。results 按目标 id 对应，设置面板把结果直接挂在各自的卡片上；
+ * error 是整个测试流程本身出错（比如一个目标都没配置）。
+ */
+internal data class SyncTestingState(
+    val running: Boolean = false,
+    val results: Map<String, ConnectionTestResult> = emptyMap(),
+    val error: String? = null,
+)
+
 internal object SyncStateStore {
     private const val PREFS = "combo_sync_state"
 

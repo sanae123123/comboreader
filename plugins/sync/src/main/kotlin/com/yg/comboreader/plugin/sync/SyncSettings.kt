@@ -8,6 +8,8 @@ import java.util.UUID
 
 /** 一个同步 / 备份目标：WebDAV、FTP、SFTP 三选一。 */
 internal data class SyncTarget(
+    /** 本机显示名，只用来在列表和同步记录里区分目标，不会上传。 */
+    val name: String = "",
     /** WebDAV 填根地址；FTP / SFTP 填主机（可带端口或协议头）。 */
     val url: String = "",
     val user: String = "",
@@ -69,8 +71,19 @@ internal data class SyncTarget(
             else -> hostPort().first.isNotBlank() && user.isNotBlank()
         }
 
-    /** 列表里的显示名，例如「目标 2（SFTP）」；index 是它在全部目标里的下标。 */
-    fun displayLabel(index: Int): String = "目标 ${index + 1}（$protocolLabel）"
+    /** 列表卡片上的标题：填了名字用名字，没填就叫「目标 N」。 */
+    fun title(index: Int): String = name.trim().ifBlank { "目标 ${index + 1}" }
+
+    /** 同步记录里的完整显示名，例如「家里 NAS（SFTP）」或「目标 2（SFTP）」。 */
+    fun displayLabel(index: Int): String = "${title(index)}（$protocolLabel）"
+
+    /** 协议徽标里的短文字。 */
+    val badgeLabel: String
+        get() = when (normalizedProtocol) {
+            "webdav" -> "DAV"
+            "ftp" -> "FTP"
+            else -> "SFTP"
+        }
 }
 
 /** 整份同步配置：多个备份目标 + 是否启动时自动同步。 */
@@ -101,6 +114,7 @@ internal object SyncConfigStore {
         }
         // 旧版只有一个目标的字段：迁成第一个目标，已经填过的值保留。
         val legacy = SyncTarget(
+            name = "",
             url = prefs.getString("url", "").orEmpty(),
             user = prefs.getString("user", "").orEmpty(),
             password = prefs.getString("password", "").orEmpty(),
@@ -117,6 +131,7 @@ internal object SyncConfigStore {
         config.targets.forEach { t ->
             array.put(
                 JSONObject()
+                    .put("name", t.name)
                     .put("id", t.id)
                     .put("url", t.url)
                     .put("user", t.user)
@@ -153,6 +168,7 @@ internal object SyncConfigStore {
             }
             out.add(
                 SyncTarget(
+                    name = o.optString("name", ""),
                     url = o.optString("url", ""),
                     user = o.optString("user", ""),
                     password = o.optString("password", ""),

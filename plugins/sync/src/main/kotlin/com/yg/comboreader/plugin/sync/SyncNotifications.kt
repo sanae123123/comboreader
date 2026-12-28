@@ -79,7 +79,8 @@ internal object SyncNotificationHub {
  * 它不做同步本身，只负责三件事：
  * - 在同步期间保持前台，切到后台 / 锁屏时进程不被冻结，大文件上传不会断在半路；
  * - 把当前步骤和上传百分比显示在通知栏；
- * - 同步结束后把进行中的进度通知换成可点击进入 App 的结果通知。
+ * - 同步结束后把进行中的进度通知换成可点击进入 App 的结果通知；
+ *   只要这一轮有目标同步成功，就算成功，成功通知显示几秒后自动收起，失败通知留着等人点。
  */
 class SyncService : BasePluginService() {
 
@@ -87,6 +88,7 @@ class SyncService : BasePluginService() {
         const val INSTANCE_ID = "sync"
         private const val CHANNEL_ID = "book_sync_progress"
         private const val NOTIFICATION_ID = 4201
+        private const val FINISHED_NOTIFICATION_MS = 2_500L
     }
 
     private var scope: CoroutineScope? = null
@@ -125,6 +127,8 @@ class SyncService : BasePluginService() {
         if (state == null) {
             stopJob?.cancel()
             stopJob = null
+            // 插件卸载 / 引擎清了状态：结果通知也别留在通知栏里
+            runCatching { manager.cancel(NOTIFICATION_ID) }
             if (foreground) {
                 runCatching { svc.stopForeground(Service.STOP_FOREGROUND_REMOVE) }
                 foreground = false
@@ -181,6 +185,14 @@ class SyncService : BasePluginService() {
             delay(2_500)
             val now = SyncNotificationHub.state.value
             if (now != null && now.runId == runId && now.finished) {
+                // 同步成功的通知自动收起；失败的通知留着，点开能回到 App 看原因。
+                // Android 8+ 用 setTimeoutAfter 让系统按时间清掉，不会和下一轮同步抢通知；
+                // 更老的系统没有这个 API，才在这里主动 cancel。
+                if (!now.failed && Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+                    val app = svc.applicationContext
+                    val manager = app.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                    runCatching { manager?.cancel(NOTIFICATION_ID) }
+                }
                 // 用启动号停：期间如果有新的同步把服务又拉起来，旧启动号不会把它停掉
                 svc.stopSelf(startIdAtFinish)
             }
@@ -211,7 +223,7 @@ class SyncService : BasePluginService() {
         }
 
         val title = if (state.finished) {
-            if (state.failed) "同步失败" else "同步完成"
+            if (state.failed) "同步失败" else "同步成功"
         } else {
             "书架同步"
         }
@@ -239,6 +251,10 @@ class SyncService : BasePluginService() {
 
         if (state.finished) {
             builder.setStyle(Notification.BigTextStyle().bigText(state.text))
+            if (!state.failed && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                // 进程在自动收起前被杀掉时，系统也会按这个时间把成功通知收走
+                builder.setTimeoutAfter(FINISHED_NOTIFICATION_MS)
+            }
         } else {
             val percent = state.percent
             if (percent != null) {
